@@ -534,10 +534,22 @@ impl<'a> Evaluator<'a> {
                         parts.next()??,
                     ))
                 })
+                .map(|(column, row, end_column, end_row)| {
+                    // A script may name the corners in either order; keep the range in bounds.
+                    let (start_column, end_column) =
+                        (column.min(end_column), column.max(end_column));
+                    let (start_row, end_row) = (row.min(end_row), row.max(end_row));
+                    (
+                        start_column.min(columns - 1),
+                        start_row.min(rows - 1),
+                        end_column.min(columns - 1),
+                        end_row.min(rows - 1),
+                    )
+                })
                 .collect();
             // `table.merge_cells` spans rows of the script's table, and the range then takes its
             // start cell's colours.
-            for (start_column, start_row, end_column, end_row) in merges {
+            for &(start_column, start_row, end_column, end_row) in &merges {
                 let Some(bg) = cell_bg
                     .get(start_row)
                     .and_then(|row| row.get(start_column))
@@ -569,11 +581,32 @@ impl<'a> Evaluator<'a> {
             // instead of leaving an empty box of grid lines.
             let written =
                 |cell: &StudyCell| matches!(cell, StudyCell::Text(text) if !text.is_empty());
-            let keep: Vec<bool> = (0..cells.len())
+            let mut keep: Vec<bool> = (0..cells.len())
                 .map(|row| {
                     cells[row].iter().any(written)
                         || cell_bg[row].iter().any(Option::is_some)
                         || cell_text[row].iter().any(Option::is_some)
+                })
+                .collect();
+            // A merged range keeps its rows, or the range would point at the rows that moved up.
+            for &(_, start_row, _, end_row) in &merges {
+                for row in start_row..=end_row {
+                    if let Some(slot) = keep.get_mut(row) {
+                        *slot = true;
+                    }
+                }
+            }
+            // Empty rows are dropped below, so restate the merge rows in the kept list.
+            let kept = |row: usize| {
+                keep[..row.min(keep.len())]
+                    .iter()
+                    .filter(|&&kept| kept)
+                    .count()
+            };
+            let merges: Vec<_> = merges
+                .into_iter()
+                .map(|(start_column, start_row, end_column, end_row)| {
+                    (start_column, kept(start_row), end_column, kept(end_row))
                 })
                 .collect();
             let mut table = StudyTable::default();
@@ -581,6 +614,7 @@ impl<'a> Evaluator<'a> {
             table.cell_bg = retain_rows(cell_bg, &keep);
             table.cell_text = retain_rows(cell_text, &keep);
             table.cell_align = retain_rows(cell_align, &keep);
+            table.merges = merges;
             table.border_color = fields.get("__border").and_then(Value::color);
             table.bg = fields.get("__bg").and_then(Value::color);
             table.position = table_position(fields.get("__position").and_then(Value::text));
@@ -4640,6 +4674,7 @@ mod tests {
         );
         let table = output.tables.first().expect("a table with cells");
         assert_eq!(table.rows.len(), 2);
+        assert_eq!(table.merges, vec![(0, 1, 1, 1)]);
         assert_eq!(table.cell_bg[1][1], Some(Color32::RED));
         assert_eq!(table.cell_text[1][1], Some(Color32::WHITE));
     }

@@ -26,6 +26,10 @@ pub struct StudyTable {
     pub cell_text: Vec<Vec<Option<egui::Color32>>>,
     /// How each cell places its text, aligned with `rows`; missing cells read as left centred.
     pub cell_align: Vec<Vec<egui::Align2>>,
+    /// Ranges drawn as one cell, as `(start column, start row, end column, end row)` over
+    /// `rows`: the start cell's text and colours fill the range, the covered cells are left out,
+    /// as a Pine `table.merge_cells` draws them.
+    pub merges: Vec<(usize, usize, usize, usize)>,
     /// The lines between cells, from a Pine table's `border_color`; `None` draws no grid.
     pub border_color: Option<egui::Color32>,
     /// The table's own fill, from a Pine table's `bgcolor`; `None` uses the theme.
@@ -306,12 +310,42 @@ pub(crate) fn paint(
                 .map(StudyCell::Text)
                 .collect();
             let heading = (!heading.is_empty()).then_some(heading);
+            // A merged range is drawn once, from its start cell, over the cells it covers.
+            let merged = |column: usize, row: usize| {
+                table.merges.iter().find(|&&(start_column, start_row, end_column, end_row)| {
+                    (start_column..=end_column).contains(&column)
+                        && (start_row..=end_row).contains(&row)
+                })
+            };
+            let mut cell_rects = Vec::new();
             for (row_index, row) in heading.iter().chain(table.rows.iter()).enumerate() {
                 let mut x = content.left();
                 // The heading row is synthesised above `rows`, so data colours shift by one.
                 let data_row = row_index.checked_sub(headings);
                 for (column, (cell, width)) in row.iter().zip(&widths).enumerate() {
-                    let cell_rect = Rect::from_min_size(pos2(x, y), vec2(*width, row_height));
+                    let rect = Rect::from_min_size(pos2(x, y), vec2(*width, row_height));
+                    x += width;
+                    let range = data_row.and_then(|row| merged(column, row).copied());
+                    if let (Some(row), Some((start_column, start_row, ..))) = (data_row, range)
+                        && (column, row) != (start_column, start_row)
+                    {
+                        continue;
+                    }
+                    let cell_rect = match range {
+                        Some((start_column, start_row, end_column, end_row)) => {
+                            let end_column = end_column.min(widths.len().saturating_sub(1));
+                            let end_row = end_row.min(table.rows.len().saturating_sub(1));
+                            Rect::from_min_size(
+                                rect.min,
+                                vec2(
+                                    widths[start_column..=end_column].iter().sum(),
+                                    row_height * (end_row.saturating_sub(start_row) + 1) as f32,
+                                ),
+                            )
+                        }
+                        None => rect,
+                    };
+                    cell_rects.push(cell_rect);
                     let own = |colors: &Vec<Vec<Option<egui::Color32>>>| {
                         data_row
                             .and_then(|row| colors.get(row))
@@ -399,20 +433,31 @@ pub(crate) fn paint(
                         font.clone(),
                         color,
                     );
-                    x += width;
                 }
                 y += row_height;
             }
             // shortcut: every grid line is one pixel, until a script asks for a wider border.
             if let Some(color) = table.border_color {
                 let stroke = Stroke::new(1.0, color);
-                let mut x = content.left();
-                for width in widths.iter().take(widths.len().saturating_sub(1)) {
-                    x += width;
-                    painter.vline(x, content.y_range(), stroke);
-                }
-                for row in 1..(table.rows.len() + headings) {
-                    painter.hline(content.x_range(), content.top() + row_height * row as f32, stroke);
+                if table.merges.is_empty() {
+                    let mut x = content.left();
+                    for width in widths.iter().take(widths.len().saturating_sub(1)) {
+                        x += width;
+                        painter.vline(x, content.y_range(), stroke);
+                    }
+                    for row in 1..(table.rows.len() + headings) {
+                        painter.hline(
+                            content.x_range(),
+                            content.top() + row_height * row as f32,
+                            stroke,
+                        );
+                    }
+                } else {
+                    // A merged range has no lines inside it, so each cell edges itself instead.
+                    // A middle stroke keeps the shared edges one pixel wide, as the grid is.
+                    for rect in cell_rects {
+                        painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);
+                    }
                 }
             }
         });
@@ -472,6 +517,58 @@ impl TableStack {
 #[cfg(all(test, feature = "widget"))]
 mod tests {
     use super::*;
+
+    /// A merged range is drawn as one cell: the start cell's text spans it and the covered
+    /// cell's text is left out.
+    #[test]
+    fn a_merged_range_paints_its_start_cell_once() {
+        use egui::{Align2, RawInput, Rect, Shape, pos2, vec2};
+
+        let table = StudyTable {
+            rows: vec![
+                vec![
+                    StudyCell::Text("wide".into()),
+                    StudyCell::Text("covered".into()),
+                ],
+                vec![
+                    StudyCell::Text("left".into()),
+                    StudyCell::Text("right".into()),
+                ],
+            ],
+            cell_align: vec![
+                vec![Align2::RIGHT_CENTER; 2],
+                vec![Align2::LEFT_CENTER; 2],
+            ],
+            merges: vec![(0, 0, 1, 0)],
+            position: TablePosition::TopLeft,
+            ..StudyTable::default()
+        };
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            },
+            |ui| {
+                paint(ui, rect, &table, ui.scope_id().with("merge"));
+            },
+        );
+        let text = |wanted: &str| {
+            output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                Shape::Text(text) if text.galley.text() == wanted => Some(text),
+                _ => None,
+            })
+        };
+        let wide = text("wide").expect("the start cell paints");
+        let right = text("right").expect("the cell beside the range paints");
+        assert!(text("covered").is_none(), "a covered cell is not painted");
+        assert!(
+            wide.pos.x + wide.galley.size().x > right.pos.x,
+            "the text spans the merged range"
+        );
+        output.drop_without_applying_deltas();
+    }
 
     /// A bottom-centre table sits at the bottom of the pane even when a taller table in another
     /// corner is painted first, while two tables in one corner still stack.

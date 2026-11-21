@@ -641,6 +641,8 @@ fn study_drawing(output: &DrawingOutput) -> Drawing {
         .collect();
     drawing.completed = true;
     drawing.closed = output.kind == DrawingKind::Fill;
+    drawing.extend_left = output.extend_left;
+    drawing.extend_right = output.extend_right;
     drawing.color = output.color.to_srgba_unmultiplied();
     drawing.stroke_width = output.width;
     drawing.line_style = output.style;
@@ -1098,6 +1100,19 @@ mod tests {
         assert_eq!(drawings[0].chart_points[0].bar_idx, 0.0);
         assert_eq!(drawings[0].chart_points[1].bar_idx, 2.0);
         assert!(study.keeps_drawing_style());
+    }
+
+    #[test]
+    fn a_pine_box_extends_to_the_sides_its_extend_names() {
+        let mut study = PineStudy::new(
+            "//@version=6\nindicator(\"B\", overlay=true)\nif barstate.islast\n    box.new(0, high, 2, low, extend=extend.both)\n",
+        )
+        .unwrap();
+        study.calculate(&bars(&[1.0, 2.0, 3.0]));
+        let drawings = study.drawings();
+        assert_eq!(drawings.len(), 1);
+        assert_eq!(drawings[0].tool_type, DrawingToolType::Rect);
+        assert!(drawings[0].extend_left && drawings[0].extend_right);
     }
 
     #[test]

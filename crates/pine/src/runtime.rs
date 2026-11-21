@@ -176,6 +176,9 @@ pub struct DrawingOutput {
     /// use the overlay placement.
     pub text_anchor: egui_charts::drawings::TextAnchor,
     pub font_size: f32,
+    /// Whether a box's border and fill run on to the pane edges, as its Pine `extend` asks.
+    pub extend_left: bool,
+    pub extend_right: bool,
 }
 
 /// A script variable: its value on the current bar and the finished bars behind it.
@@ -1409,6 +1412,7 @@ impl<'a> Evaluator<'a> {
                     ),
                 );
                 fields.insert("style".to_owned(), style(7, "style", "style_solid"));
+                fields.insert("extend".to_owned(), argument(5, "extend"));
             }
             DrawingKind::Label => {
                 let x = self.drawing_x_in(argument(0, "x"), is_time);
@@ -1492,6 +1496,7 @@ impl<'a> Evaluator<'a> {
                     "style".to_owned(),
                     style(6, "border_style", "style_solid"),
                 );
+                fields.insert("extend".to_owned(), argument(7, "extend"));
             }
             DrawingKind::Fill => {
                 // `linefill.new(line1, line2, color)`: the fill reads its corners from the two
@@ -3611,6 +3616,12 @@ fn drawing_output(object: &value::ObjectRef) -> Option<DrawingOutput> {
     let first = (number("x1") as f32, number("y1"));
     let second = (number("x2") as f32, number("y2"));
     let font_size = number("font_size") as f32;
+    // A box's `extend` names the sides that run on to the pane edges.
+    let extend = fields.get("extend").and_then(Value::text).unwrap_or_default();
+    let (extend_left, extend_right) = (
+        matches!(extend, "left" | "both"),
+        matches!(extend, "right" | "both"),
+    );
     Some(match kind {
         DrawingKind::Line => DrawingOutput {
             kind,
@@ -3625,6 +3636,8 @@ fn drawing_output(object: &value::ObjectRef) -> Option<DrawingOutput> {
             style,
             text_anchor: egui_charts::drawings::TextAnchor::Overlay,
             font_size,
+            extend_left,
+            extend_right,
         },
         DrawingKind::Label => DrawingOutput {
             kind,
@@ -3639,6 +3652,8 @@ fn drawing_output(object: &value::ObjectRef) -> Option<DrawingOutput> {
             style,
             text_anchor: label_anchor(style_text),
             font_size,
+            extend_left,
+            extend_right,
         },
         DrawingKind::Box => DrawingOutput {
             kind,
@@ -3653,6 +3668,8 @@ fn drawing_output(object: &value::ObjectRef) -> Option<DrawingOutput> {
             style,
             text_anchor: egui_charts::drawings::TextAnchor::Overlay,
             font_size,
+            extend_left,
+            extend_right,
         },
         DrawingKind::Fill => {
             // The fill's corners come from the two lines it was made between.
@@ -3682,6 +3699,8 @@ fn drawing_output(object: &value::ObjectRef) -> Option<DrawingOutput> {
                 style,
                 text_anchor: egui_charts::drawings::TextAnchor::Overlay,
                 font_size,
+                extend_left,
+                extend_right,
             }
         }
     })
@@ -6271,6 +6290,31 @@ plot(close)
         assert_eq!(rectangle.width, 2.0);
         assert_eq!(rectangle.font_size, 10.0);
         assert_eq!(rectangle.style, egui_charts::model::LineStyle::Dashed);
+    }
+
+    #[test]
+    fn a_drawing_extends_to_the_sides_its_extend_names() {
+        let output = run(
+            "indicator(\"T\", overlay=true)\nif barstate.islast\n    box.new(0, high, 1, low, extend=extend.both)\n    box.new(0, high, 1, low, extend=extend.left)\n    box.new(0, high, 1, low, extend=extend.right)\n    box.new(0, high, 1, low)\n    line.new(0, low, 1, high, extend=extend.right)\nplot(close)\n",
+            &[10.0, 11.0, 12.0],
+        );
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let sides: Vec<_> = output
+            .drawings
+            .iter()
+            .filter(|drawing| drawing.kind == DrawingKind::Box)
+            .map(|drawing| (drawing.extend_left, drawing.extend_right))
+            .collect();
+        assert_eq!(
+            sides,
+            [(true, true), (true, false), (false, true), (false, false)]
+        );
+        let line = output
+            .drawings
+            .iter()
+            .find(|drawing| drawing.kind == DrawingKind::Line)
+            .unwrap();
+        assert_eq!((line.extend_left, line.extend_right), (false, true));
     }
 
     #[test]

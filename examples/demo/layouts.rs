@@ -653,7 +653,9 @@ impl DemoApp {
             .collect::<Result<_, _>>()
             .map_err(|error| format!("Could not save the layout: {error}"))?;
         // The demo keeps the chart sizes in the layout's groups document.
-        Ok(SavedLayout::new(mode, charts))
+        let mut layout = SavedLayout::new(mode, charts);
+        layout.sync = self.layout.sync.clone();
+        Ok(layout)
     }
 
     pub(super) fn capture_comparisons(
@@ -769,6 +771,8 @@ impl DemoApp {
         }
         self.extra_charts.truncate(layout.charts.len() - 1);
         self.ensure_chart_slots(layout.mode);
+        self.layout.sync = layout.sync.clone();
+        self.top_toolbar.chart_grid_selector.sync = layout.sync.clone();
         while self.extra_charts.len() + 1 < layout.charts.len() {
             let copy = self.copy_chart(&self.chart, &self.live, &self.comparisons, &self.spreads);
             self.extra_charts.push(copy);

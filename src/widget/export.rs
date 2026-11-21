@@ -1267,6 +1267,7 @@ mod tests {
             let json = SavedLayout {
                 mode: ChartLayoutMode::Single,
                 charts: vec![chart.snapshot().unwrap()],
+                sync: Default::default(),
                 sizing: None,
                 saved_at: None,
             }
@@ -1313,6 +1314,7 @@ mod tests {
             let json = SavedLayout {
                 mode: ChartLayoutMode::Single,
                 charts: vec![chart.snapshot().unwrap()],
+                sync: Default::default(),
                 sizing: None,
                 saved_at: None,
             }

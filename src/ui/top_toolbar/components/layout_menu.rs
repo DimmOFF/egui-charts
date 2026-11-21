@@ -988,6 +988,7 @@ mod tests {
         let layout = SavedLayout {
             mode: crate::widget::ChartLayoutMode::TwoHorizontal,
             charts: Vec::new(),
+            sync: Default::default(),
             sizing: None,
             saved_at: None,
         };
@@ -1076,6 +1077,7 @@ mod tests {
         let layout = SavedLayout {
             mode: crate::widget::ChartLayoutMode::Single,
             charts: Vec::new(),
+            sync: Default::default(),
             sizing: None,
             saved_at: Some(1_700_000_000),
         };

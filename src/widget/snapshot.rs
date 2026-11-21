@@ -1,7 +1,7 @@
 //! A chart's state as a serializable snapshot, and named layouts of charts as versioned
 //! documents.
 
-use super::{Chart, ChartLayoutMode, ChartLayoutSizing, PaneId, SeriesOptions};
+use super::{Chart, ChartLayoutMode, ChartLayoutSizing, ChartSyncOptions, PaneId, SeriesOptions};
 use crate::drawings::persistence::{DrawingStorage, SaveError, SkippedDrawing};
 use crate::model::{
     ChartType, ChartTypeParams, Marker, MarkerOptions, PriceLine, SeriesStyle, Timeframe,
@@ -1019,6 +1019,11 @@ pub struct SavedLayout {
     pub mode: ChartLayoutMode,
     /// The charts in the order of their slots.
     pub charts: Vec<ChartSnapshot>,
+    /// The synchronization switches of the group, as
+    /// [`ChartLayout::sync`](super::ChartLayout::sync) gives them; the defaults in documents
+    /// saved before they were kept.
+    #[serde(default)]
+    pub sync: ChartSyncOptions,
     /// The chart sizes of the arrangement, as [`ChartLayout::sizes`](super::ChartLayout::sizes)
     /// gives them; `None`, also read from documents saved before sizes were kept, stands for the
     /// preset proportions.
@@ -1047,6 +1052,7 @@ impl SavedLayout {
         Self {
             mode,
             charts,
+            sync: ChartSyncOptions::default(),
             sizing: None,
             saved_at: None,
         }
@@ -1140,6 +1146,7 @@ mod tests {
         let json = SavedLayout {
             mode: ChartLayoutMode::Single,
             charts: vec![chart.snapshot_with(&factory).unwrap()],
+            sync: Default::default(),
             sizing: None,
             saved_at: None,
         }
@@ -1292,6 +1299,7 @@ mod tests {
         let json = SavedLayout {
             mode: ChartLayoutMode::Single,
             charts: vec![chart.snapshot().unwrap()],
+            sync: Default::default(),
             sizing: None,
             saved_at: None,
         }
@@ -1490,6 +1498,7 @@ mod tests {
         let json = SavedLayout {
             mode: ChartLayoutMode::Single,
             charts: vec![original.snapshot().unwrap()],
+            sync: Default::default(),
             sizing: None,
             saved_at: None,
         }
@@ -1564,6 +1573,7 @@ mod tests {
                 let json = SavedLayout {
                     mode: ChartLayoutMode::Single,
                     charts: vec![snapshot],
+                    sync: Default::default(),
                     sizing: None,
                     saved_at: None,
                 }
@@ -1928,6 +1938,7 @@ mod tests {
             let layout = SavedLayout {
                 mode: ChartLayoutMode::Single,
                 charts: vec![chart.snapshot().unwrap()],
+                sync: Default::default(),
                 sizing: None,
                 saved_at: None,
             };
@@ -2030,5 +2041,24 @@ mod tests {
             assert_eq!((style.close_line.color, style.close_line.width), (up, 4.0));
             assert_eq!(style.close_to_low_fill.a(), 128);
         }
+    }
+
+    /// The synchronization switches survive the document; a document saved before they were
+    /// kept opens with the defaults.
+    #[test]
+    fn a_saved_layout_keeps_its_synchronization_switches() {
+        let mut sync = ChartSyncOptions::default();
+        sync.sync_symbol = true;
+        sync.sync_time_axis = false;
+        let mut layout = SavedLayout::new(ChartLayoutMode::Single, Vec::new());
+        layout.sync = sync.clone();
+        let json = layout.to_json().unwrap();
+        assert_eq!(SavedLayout::from_json(&json).unwrap().sync, sync);
+        let mut document: serde_json::Value = serde_json::from_str(&json).unwrap();
+        document.as_object_mut().unwrap().remove("sync");
+        assert_eq!(
+            SavedLayout::from_json(&document.to_string()).unwrap().sync,
+            ChartSyncOptions::default()
+        );
     }
 }

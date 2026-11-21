@@ -1017,6 +1017,7 @@ mod tests {
             let saved = SavedLayout {
                 mode: ChartLayoutMode::Single,
                 charts: vec![chart.snapshot().unwrap()],
+                sync: Default::default(),
                 sizing: None,
                 saved_at: None,
             };

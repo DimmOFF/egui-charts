@@ -7,6 +7,7 @@ use crate::localization as l10n;
 use crate::model::Timeframe;
 use crate::theme::ThemeExt;
 use egui::{Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
 /// Narrowest span from the plot's left edge to the chart's right edge that shows the field
@@ -932,7 +933,8 @@ impl LayoutEditLink {
 }
 
 /// Independent synchronization switches within each layout group.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 #[non_exhaustive]
 pub struct ChartSyncOptions {
     /// Synchronize scrolling and zooming using UTC plot edges.
@@ -3439,6 +3441,7 @@ mod tests {
                             .iter()
                             .map(|chart| chart.snapshot().unwrap())
                             .collect(),
+                        sync: Default::default(),
                         sizing: None,
                         saved_at: None,
                     };

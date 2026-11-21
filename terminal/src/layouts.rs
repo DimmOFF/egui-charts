@@ -209,7 +209,13 @@ impl Terminal {
         match region {
             Region::Top => self.show_layout_tabs(ui),
             // The toolbar has been drawn: its grid selector holds this frame's sync options.
-            Region::Left => self.layout.sync = self.top_toolbar.chart_grid_selector.sync.clone(),
+            Region::Left => {
+                let sync = &self.top_toolbar.chart_grid_selector.sync;
+                if *sync != self.layout.sync {
+                    self.layout.sync = sync.clone();
+                    self.layouts.grid_edits = self.layouts.grid_edits.wrapping_add(1);
+                }
+            }
             Region::Windows => {
                 self.show_open_layout(ui.ctx());
                 self.show_create_layout(ui.ctx());
@@ -1158,6 +1164,7 @@ impl Terminal {
         self.top_toolbar
             .chart_grid_selector
             .set_layout(ChartLayoutMode::Single);
+        self.top_toolbar.chart_grid_selector.sync = self.layout.sync.clone();
         let tab = &mut self.layouts.tabs[self.layouts.tab];
         tab.name = name;
         tab.layout = None;
@@ -1195,6 +1202,7 @@ impl Terminal {
             .into_iter()
             .find(|sizes| sizes.mode == mode);
         let mut layout = SavedLayout::new(mode, charts);
+        layout.sync = self.layout.sync.clone();
         layout.sizing = sizing;
         layout.saved_at = Some(chrono::Utc::now().timestamp());
         Ok(layout)
@@ -1305,11 +1313,13 @@ impl Terminal {
                 .error(format!("Could not open chart sizes: {error}"));
         }
         self.layout.mode = layout.mode;
+        self.layout.sync = layout.sync.clone();
         if self.active >= self.charts.len() {
             self.active = 0;
         }
         self.layout.set_active(self.active);
         self.top_toolbar.chart_grid_selector.set_layout(layout.mode);
+        self.top_toolbar.chart_grid_selector.sync = layout.sync.clone();
         for slot in 0..self.charts.len() {
             self.wire_slot(slot);
         }
@@ -1457,6 +1467,7 @@ impl Terminal {
     fn park_charts(&mut self, charts: Vec<Chart>, tab: TabSettings, layout: &SavedLayout) {
         let mut parked = ChartLayout::default();
         parked.mode = layout.mode;
+        parked.sync = layout.sync.clone();
         let sized = match &layout.sizing {
             Some(sizing) if sizing.mode != layout.mode => Err("sizes of another arrangement"),
             Some(sizing) => parked.set_sizes(std::slice::from_ref(sizing), true),
@@ -1498,7 +1509,7 @@ mod tests {
     use egui_charts::model::ChartType;
     use egui_charts::services::StoreKind;
     use egui_charts::studies::{CustomIndicator, IndicatorFactory, InputValue, RSI, SMA};
-    use egui_charts::widget::{ChartLayoutSizing, PaneId};
+    use egui_charts::widget::{ChartLayoutSizing, ChartSyncOptions, PaneId};
     use std::sync::Arc;
 
     fn new_terminal(storage: &Arc<MemoryStorage>) -> Terminal {
@@ -2018,6 +2029,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The synchronization switches are part of a layout: its document keeps them, and opening
+    /// it or restarting brings them back with the layout.
+    #[test]
+    fn a_layout_keeps_its_synchronization_switches() {
+        let storage = Arc::new(MemoryStorage::default());
+        let mut terminal = new_terminal(&storage);
+        settle(&mut terminal);
+        let mut sync = ChartSyncOptions::default();
+        sync.sync_time_axis = false;
+        sync.sync_crosshair = false;
+        sync.sync_drawings = true;
+        sync.sync_symbol = true;
+        sync.sync_timeframe = true;
+        sync.sync_date_range = true;
+        terminal.layout.sync = sync.clone();
+        terminal.top_toolbar.chart_grid_selector.sync = sync.clone();
+        layout(&mut terminal, LayoutAction::Save);
+        assert_eq!(
+            SavedLayout::from_json(&storage.get(StoreKind::Layouts, "Unnamed").unwrap())
+                .unwrap()
+                .sync,
+            sync
+        );
+        terminal.layout.sync = ChartSyncOptions::default();
+        terminal.top_toolbar.chart_grid_selector.sync = ChartSyncOptions::default();
+        settle(&mut terminal);
+        layout(&mut terminal, LayoutAction::Open("Unnamed".into()));
+        assert_eq!(terminal.layout.sync, sync);
+        assert_eq!(terminal.top_toolbar.chart_grid_selector.sync, sync);
+        drop(terminal);
+        let mut terminal = new_terminal(&storage);
+        settle(&mut terminal);
+        assert_eq!(terminal.layout.sync, sync, "the tab keeps its switches");
+        assert_eq!(terminal.top_toolbar.chart_grid_selector.sync, sync);
     }
 
     /// A saved layout opens at the chart sizes it was saved with, whatever borders were moved

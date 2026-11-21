@@ -270,7 +270,9 @@ impl Chart {
     /// recomputes the study in full, for at most one study per call: of the studies whose change
     /// starts at the first bar or whose `next_refresh` has passed, the one whose `next_refresh`
     /// is earliest. Its next full recompute then waits, from the end of this one,
-    /// the longer of a quarter second and four times what this one took. Until its turn, a
+    /// the longer of a quarter second and four times what this one took; a study whose run
+    /// finished in the background reports that run's own time, and the wait for the next one
+    /// starts when the chart collects it. Until its turn, a
     /// study whose change starts at the first bar has no values, since its values belong to
     /// other bars. A study whose values still hold, after an eviction, a drop of its order-flow
     /// input's oldest bars or a live bar of a history it reads, keeps them and waits for its
@@ -298,13 +300,19 @@ impl Chart {
             // theme change.
             let colors_changed = study.set_chart_colors(background, foreground);
             let background_run = study.update_ready();
-            if instrument_changed
-                || clock_changed
-                || events_changed
-                || colors_changed
-                || background_run
-            {
+            let changed = instrument_changed || clock_changed || events_changed || colors_changed;
+            if changed {
                 self.pending_from[at] = Some(0);
+            }
+            if background_run {
+                // The chart collects the finished run here; only the run after it waits. Values
+                // for these bars are the picture it replaces, so they stay until it lands.
+                let tail = bars.len().saturating_sub(1);
+                self.pending_from[at] =
+                    Some(self.pending_from[at].map_or(tail, |from| from.min(tail)));
+                self.next_refresh[at] = self.next_refresh[at].min(now);
+            }
+            if changed || background_run {
                 self.element_studies.dirty = true;
                 self.readout_revision = crate::model::next_revision();
             }
@@ -340,8 +348,10 @@ impl Chart {
         let needed = needed(cache.studies.indicators(), &self.study_ids, include_hidden);
         for (at, study) in cache.studies.indicators_mut().iter_mut().enumerate() {
             if needed[at] && study.update_ready() {
-                cache.pending_from[at] = Some(0);
-                cache.next_refresh[at] = f64::NEG_INFINITY;
+                // Collect the finished run now; only the run after it waits like a tail update.
+                let tail = cache.bars.len().saturating_sub(1);
+                cache.pending_from[at] = Some(tail);
+                cache.next_refresh[at] = cache.next_refresh[at].min(now);
             }
         }
         let requests = cache
@@ -669,7 +679,11 @@ pub(super) fn refresh_values(
         stale[at] = false;
         if !incremental {
             recomputed = true;
-            let cost = started.elapsed().as_secs_f64();
+            let launch = started.elapsed().as_secs_f64();
+            // A study that runs in the background reports what its run took; the launch alone
+            // says nothing about it. A slow run then waits a multiple of its own time instead of
+            // starting again at once.
+            let cost = studies[at].run_cost().unwrap_or(launch).max(launch);
             next_refresh[at] = now + cost + REFRESH_INTERVAL.max(4.0 * cost);
         }
         for (plot, previous) in previous {
@@ -1210,6 +1224,180 @@ mod tests {
                 format!("{:?}", study.values()),
                 format!("{:?}", fresh.values())
             );
+        }
+    }
+
+    /// A study whose run took whole seconds waits a multiple of them before the next one.
+    #[test]
+    fn slow_background_runs_wait_for_their_own_time() {
+        let mut chart = Chart::new(BarData::from_bars(
+            (0..100).map(|i| bar(i * 60, i as f64)).collect(),
+        ));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let runs = || calls.load(Ordering::Relaxed);
+        chart.add_indicator(Box::new(Costly(RSI::new(14), calls.clone(), 2.0)));
+        // Replaced bars: a full recompute that records what the run took.
+        chart.set_data(
+            SeriesId::MAIN,
+            (0..100).map(|i| bar(i * 60, i as f64 * 2.0)).collect(),
+        );
+        chart.refresh_studies(0.0);
+        let computed = runs();
+        assert!(computed >= 1, "the first run is due at once");
+        assert_eq!(chart.next_refresh[0], 10.0, "two seconds wait, then four times more");
+
+        chart.update(SeriesId::MAIN, bar(100 * 60, 400.0));
+        let wait = chart.refresh_studies(0.1);
+        assert_eq!(runs(), computed, "the wait has not passed");
+        assert!(wait.is_some_and(|wait| wait > 9.0), "{wait:?}");
+
+        chart.refresh_studies(10.1);
+        assert_eq!(runs(), computed + 1, "the wait has passed");
+    }
+
+    /// RSI counting its runs, reporting a made-up time for each as a background run would.
+    struct Costly(RSI, Arc<AtomicUsize>, f64);
+
+    impl Indicator for Costly {
+        fn name(&self) -> &str {
+            self.0.name()
+        }
+        fn calculate(&mut self, data: &[Bar]) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.calculate(data);
+        }
+        fn update(&mut self, data: &[Bar], from: usize) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.update(data, from);
+        }
+        fn values(&self) -> &crate::studies::IndicatorValues {
+            self.0.values()
+        }
+        fn colors(&self) -> Vec<egui::Color32> {
+            self.0.colors()
+        }
+        fn set_colors(&mut self, colors: Vec<egui::Color32>) {
+            self.0.set_colors(colors);
+        }
+        fn set_visible(&mut self, visible: bool) {
+            self.0.set_visible(visible);
+        }
+        fn run_cost(&mut self) -> Option<f64> {
+            Some(self.2)
+        }
+        fn is_incremental(&self) -> bool {
+            false
+        }
+        fn clone_box(&self) -> Box<dyn Indicator> {
+            Box::new(Costly(self.0.clone(), Arc::clone(&self.1), self.2))
+        }
+    }
+
+    /// A run that finished in the background is collected on the next frame, and only the run
+    /// after it waits; collecting it does not start another one.
+    #[test]
+    fn a_finished_background_run_is_collected_once() {
+        let mut chart = Chart::new(BarData::from_bars(
+            (0..100).map(|i| bar(i * 60, i as f64)).collect(),
+        ));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let runs = || calls.load(Ordering::Relaxed);
+        chart.add_indicator(Box::new(Background::new(RSI::new(14), calls.clone(), 2.0)));
+
+        // The run `add_indicator` started is collected here: its two seconds then wait, four
+        // times over.
+        chart.refresh_studies(0.0);
+        let collected = runs();
+        assert_eq!(chart.next_refresh[0], 10.0);
+        assert!(
+            !chart.indicators().next().unwrap().1.values().is_empty(),
+            "the collected values are drawn"
+        );
+
+        chart.update(SeriesId::MAIN, bar(100 * 60, 400.0));
+        assert_eq!(chart.refresh_studies(0.5), Some(9.5));
+        assert_eq!(runs(), collected, "the wait has not passed");
+
+        chart.refresh_studies(10.0);
+        assert_eq!(runs(), collected + 1, "the wait has passed");
+
+        // This run has landed: the next frame collects it and starts nothing.
+        assert_eq!(chart.refresh_studies(10.01), None);
+        assert_eq!(runs(), collected + 1, "collecting starts no run");
+        assert!(
+            !chart.indicators().next().unwrap().1.values().is_empty(),
+            "the collected values stay drawn"
+        );
+        assert!((chart.next_refresh[0] - 20.01).abs() < 1e-9, "{}", chart.next_refresh[0]);
+    }
+
+    /// RSI that runs on the frame `update` asked and reports the time of its run when the chart
+    /// collects it, as a study with a worker thread does.
+    struct Background {
+        inner: RSI,
+        runs: Arc<AtomicUsize>,
+        cost: f64,
+        ready: bool,
+        reported: Option<f64>,
+    }
+
+    impl Background {
+        fn new(inner: RSI, runs: Arc<AtomicUsize>, cost: f64) -> Self {
+            Self {
+                inner,
+                runs,
+                cost,
+                ready: false,
+                reported: None,
+            }
+        }
+    }
+
+    impl Indicator for Background {
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        fn calculate(&mut self, data: &[Bar]) {
+            self.inner.calculate(data);
+        }
+        fn update(&mut self, data: &[Bar], from: usize) {
+            if self.ready {
+                // The chart collects the finished run.
+                self.reported = Some(self.cost);
+                self.ready = false;
+            } else {
+                self.inner.update(data, from);
+                self.runs.fetch_add(1, Ordering::Relaxed);
+                self.ready = true;
+            }
+        }
+        fn update_ready(&mut self) -> bool {
+            self.ready
+        }
+        fn run_cost(&mut self) -> Option<f64> {
+            self.reported.take()
+        }
+        fn is_incremental(&self) -> bool {
+            false
+        }
+        fn values(&self) -> &crate::studies::IndicatorValues {
+            self.inner.values()
+        }
+        fn colors(&self) -> Vec<egui::Color32> {
+            self.inner.colors()
+        }
+        fn set_colors(&mut self, colors: Vec<egui::Color32>) {
+            self.inner.set_colors(colors);
+        }
+        fn set_visible(&mut self, visible: bool) {
+            self.inner.set_visible(visible);
+        }
+        fn clone_box(&self) -> Box<dyn Indicator> {
+            Box::new(Background::new(
+                self.inner.clone(),
+                Arc::clone(&self.runs),
+                self.cost,
+            ))
         }
     }
 

@@ -696,6 +696,10 @@ impl Indicator for ConfiguredStudy {
         self.study.update_ready()
     }
 
+    fn run_cost(&mut self) -> Option<f64> {
+        self.study.run_cost()
+    }
+
     fn settle(&mut self) {
         self.study.settle();
     }

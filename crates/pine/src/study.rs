@@ -23,7 +23,7 @@ use crate::value::Value;
 #[derive(Clone)]
 struct RunTask {
     /// The finished run, once its thread has put it here.
-    result: Arc<Mutex<Option<RunOutput>>>,
+    result: Arc<Mutex<Option<(Stored, f64)>>>,
     /// The script, context and bars the run was given.
     version: Version,
     /// Set when the run's bars are gone, so it stops instead of finishing for nothing.
@@ -32,11 +32,11 @@ struct RunTask {
 
 /// One run handed to the study's worker thread.
 struct Job {
-    script: Script,
+    script: Arc<Script>,
     context: Context,
     bars: Vec<Bar>,
     sources: Vec<SecurityData>,
-    result: Arc<Mutex<Option<RunOutput>>>,
+    result: Arc<Mutex<Option<(Stored, f64)>>>,
     cancel: Arc<AtomicBool>,
     ctx: egui::Context,
 }
@@ -54,9 +54,13 @@ fn runner() -> std::sync::mpsc::Sender<Job> {
                 while let Ok(newer) = jobs.try_recv() {
                     job = newer;
                 }
+                let started = std::time::Instant::now();
                 let output = job.script.run(&job.bars, &job.context, &job.sources);
+                let stored = stored(output, job.bars.len());
+                let cost = started.elapsed().as_secs_f64();
                 if !job.cancel.load(Ordering::Relaxed) {
-                    *job.result.lock().unwrap_or_else(|error| error.into_inner()) = Some(output);
+                    *job.result.lock().unwrap_or_else(|error| error.into_inner()) =
+                        Some((stored, cost));
                 }
                 job.ctx.request_repaint();
             }
@@ -76,7 +80,7 @@ type Version = (u64, usize, Option<i64>, Option<i64>);
 /// [`update_ready`](Indicator::update_ready) on a later frame.
 #[derive(Clone)]
 pub struct PineStudy {
-    script: Script,
+    script: Arc<Script>,
     context: Context,
     name: String,
     overlay: bool,
@@ -113,6 +117,93 @@ pub struct PineStudy {
     generation: u64,
     /// Whether the next update must finish in the calling thread, for export and snapshots.
     settle: bool,
+    /// How long the run the chart last collected took, for its wait before the next one.
+    last_cost: Option<f64>,
+}
+
+/// What a finished run leaves on the study, built on its worker thread so a frame only takes it.
+struct Stored {
+    values: IndicatorValues,
+    line_names: Vec<String>,
+    colors: Vec<Color32>,
+    plot_types: Vec<PlotType>,
+    patterns: Vec<egui_charts::model::LineStyle>,
+    plot_visible: Vec<bool>,
+    widths: Vec<f32>,
+    offsets: Vec<isize>,
+    per_bar_colors: Vec<Vec<Option<Color32>>>,
+    candles: Vec<StudyCandle>,
+    fills: Vec<StudyFill>,
+    drawings: Vec<Drawing>,
+    tables: Vec<StudyTable>,
+    requests: Vec<(String, Timeframe)>,
+}
+
+/// Takes `output`, a run over `bars` bars, as the values, styles and drawings to draw.
+fn stored(output: RunOutput, bars: usize) -> Stored {
+    let mut values = IndicatorValues::new();
+    let mut row = vec![f64::NAN; output.plots.len()];
+    for bar in 0..bars {
+        for (line, plot) in output.plots.iter().enumerate() {
+            row[line] = plot.values.get(bar).copied().unwrap_or(f64::NAN);
+        }
+        values.push_lines(&row);
+    }
+    let mut line_names = Vec::with_capacity(output.plots.len());
+    let mut colors = Vec::with_capacity(output.plots.len());
+    let mut plot_types = Vec::with_capacity(output.plots.len());
+    let mut patterns = Vec::with_capacity(output.plots.len());
+    let mut plot_visible = Vec::with_capacity(output.plots.len());
+    let mut widths = Vec::with_capacity(output.plots.len());
+    let mut offsets = Vec::with_capacity(output.plots.len());
+    let mut per_bar_colors = Vec::with_capacity(output.plots.len());
+    for plot in output.plots {
+        line_names.push(plot.title);
+        colors.push(plot.color);
+        plot_types.push(plot.plot_type);
+        patterns.push(plot.pattern);
+        plot_visible.push(plot.visible);
+        widths.push(plot.width);
+        offsets.push(plot.offset);
+        per_bar_colors.push(plot.colors);
+    }
+    let candles = output
+        .candles
+        .iter()
+        .map(|candle| StudyCandle {
+            bars: candle.bar..candle.bar + 1,
+            bar: candle.candle.clone(),
+            plot: candle.plot,
+            color: candle.color,
+            bar_style: candle.bar_style,
+        })
+        .collect();
+    let mut drawings: Vec<Drawing> = output.drawings.iter().map(study_drawing).collect();
+    // The chart paints no study markers, so each `plotshape` mark becomes a text label with the
+    // shape's glyph or the script's `text=`.
+    drawings.extend(
+        output
+            .shapes
+            .iter()
+            .filter(|shape| !shape.text.is_empty())
+            .map(study_shape),
+    );
+    Stored {
+        values,
+        line_names,
+        colors,
+        plot_types,
+        patterns,
+        plot_visible,
+        widths,
+        offsets,
+        per_bar_colors,
+        candles,
+        fills: output.fills,
+        drawings,
+        tables: output.tables,
+        requests: output.security_requests,
+    }
 }
 
 impl PineStudy {
@@ -123,7 +214,7 @@ impl PineStudy {
         let overlay = script.program().overlay;
         let inputs = script.inputs().iter().map(study_input).collect();
         Ok(Self {
-            script,
+            script: Arc::new(script),
             context: Context::default(),
             name,
             overlay,
@@ -151,6 +242,7 @@ impl PineStudy {
             stored_tail: None,
             generation: 0,
             settle: false,
+            last_cost: None,
         })
     }
 
@@ -172,7 +264,7 @@ impl PineStudy {
             .collect();
         self.name = script.program().title.clone();
         self.overlay = script.program().overlay;
-        self.script = script;
+        self.script = Arc::new(script);
         self.inputs = inputs;
         for (id, value) in previous {
             // A value the new input no longer accepts falls back to the script's default.
@@ -198,52 +290,38 @@ impl PineStudy {
         true
     }
 
-    /// Takes `output`, a run over `bars` bars, as the values and drawings to draw.
-    fn store(&mut self, output: RunOutput, bars: usize) {
-        self.values = IndicatorValues::new();
-        let mut row = vec![f64::NAN; output.plots.len()];
-        for bar in 0..bars {
-            for (line, plot) in output.plots.iter().enumerate() {
-                row[line] = plot.values.get(bar).copied().unwrap_or(f64::NAN);
-            }
-            self.values.push_lines(&row);
-        }
-        self.line_names = output.plots.iter().map(|plot| plot.title.clone()).collect();
-        self.colors = output.plots.iter().map(|plot| plot.color).collect();
-        self.plot_types = output.plots.iter().map(|plot| plot.plot_type).collect();
-        self.patterns = output.plots.iter().map(|plot| plot.pattern).collect();
-        self.plot_visible = output.plots.iter().map(|plot| plot.visible).collect();
-        self.widths = output.plots.iter().map(|plot| plot.width).collect();
-        self.offsets = output.plots.iter().map(|plot| plot.offset).collect();
-        self.per_bar_colors = output
-            .plots
-            .iter()
-            .map(|plot| plot.colors.clone())
-            .collect();
-        self.fills = output.fills;
-        self.candles = output
-            .candles
-            .iter()
-            .map(|candle| StudyCandle {
-                bars: candle.bar..candle.bar + 1,
-                bar: candle.candle.clone(),
-                plot: candle.plot,
-                color: candle.color,
-                bar_style: candle.bar_style,
-            })
-            .collect();
-        self.drawings = output.drawings.iter().map(study_drawing).collect();
-        // The chart paints no study markers, so each `plotshape` mark becomes a text label with
-        // the shape's glyph or the script's `text=`.
-        self.drawings.extend(
-            output
-                .shapes
-                .iter()
-                .filter(|shape| !shape.text.is_empty())
-                .map(study_shape),
-        );
-        self.tables = output.tables;
-        self.requests = output.security_requests;
+    /// Takes the values, styles and drawings of a finished run.
+    fn store(&mut self, stored: Stored) {
+        let Stored {
+            values,
+            line_names,
+            colors,
+            plot_types,
+            patterns,
+            plot_visible,
+            widths,
+            offsets,
+            per_bar_colors,
+            candles,
+            fills,
+            drawings,
+            tables,
+            requests,
+        } = stored;
+        self.values = values;
+        self.line_names = line_names;
+        self.colors = colors;
+        self.plot_types = plot_types;
+        self.patterns = patterns;
+        self.plot_visible = plot_visible;
+        self.widths = widths;
+        self.offsets = offsets;
+        self.per_bar_colors = per_bar_colors;
+        self.candles = candles;
+        self.fills = fills;
+        self.drawings = drawings;
+        self.tables = tables;
+        self.requests = requests;
     }
 
     /// Drops the outputs that belong to bars this run does not have, keeping the styles.
@@ -297,7 +375,7 @@ impl Indicator for PineStudy {
 
     fn calculate(&mut self, data: &[Bar]) {
         let output = self.script.run(data, &self.context, &self.sources);
-        self.store(output, data.len());
+        self.store(stored(output, data.len()));
         self.stored = Some(state_of(self.generation, data));
         self.stored_tail = data.last().cloned();
     }
@@ -340,14 +418,16 @@ impl Indicator for PineStudy {
         if let Some(task) = self.task.take() {
             let output = take_result(&task.result);
             match output {
-                Some(output) if task.version == version => {
-                    self.store(output, data.len());
+                Some((output, cost)) if task.version == version => {
+                    self.store(output);
                     self.stored = Some(version);
                     self.stored_tail = data.last().cloned();
+                    self.last_cost = Some(cost);
                     return;
                 }
-                // A run for other bars is stale; the newer bars below start another.
-                Some(_) => {}
+                // A run for other bars is stale; the newer bars below start another, and what it
+                // took still tells how long the next one needs.
+                Some((_, cost)) => self.last_cost = Some(cost),
                 // The same bars: the running run is the one wanted, and the picture stays
                 // until it lands.
                 None if task.version == version => {
@@ -376,9 +456,9 @@ impl Indicator for PineStudy {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut context = self.context.clone();
         context.cancel = Some(Arc::clone(&cancel));
-        let result: Arc<Mutex<Option<RunOutput>>> = Arc::new(Mutex::new(None));
+        let result: Arc<Mutex<Option<(Stored, f64)>>> = Arc::new(Mutex::new(None));
         let job = Job {
-            script: self.script.clone(),
+            script: Arc::clone(&self.script),
             context,
             bars: data.to_vec(),
             sources,
@@ -412,6 +492,10 @@ impl Indicator for PineStudy {
                 .unwrap_or_else(|error| error.into_inner())
                 .is_some()
         })
+    }
+
+    fn run_cost(&mut self) -> Option<f64> {
+        self.last_cost.take()
     }
 
     fn settle(&mut self) {
@@ -453,7 +537,7 @@ impl Indicator for PineStudy {
         else {
             return Err(StudyError::UnknownInput(id.into()));
         };
-        self.script.set_input(decl.id, pine_value(&decl, &value));
+        Arc::make_mut(&mut self.script).set_input(decl.id, pine_value(&decl, &value));
         self.inputs[index].value = value;
         self.values.clear();
         self.generation += 1;
@@ -610,8 +694,8 @@ fn state_of(generation: u64, bars: &[Bar]) -> Version {
     )
 }
 
-/// The finished output of `result`, if its thread has put one there.
-fn take_result(result: &Arc<Mutex<Option<RunOutput>>>) -> Option<RunOutput> {
+/// The finished output of `result`, if its thread has put one there, with what it took to build.
+fn take_result(result: &Arc<Mutex<Option<(Stored, f64)>>>) -> Option<(Stored, f64)> {
     result
         .lock()
         .unwrap_or_else(|error| error.into_inner())

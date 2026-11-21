@@ -688,6 +688,14 @@ pub trait Indicator: Send {
         false
     }
 
+    /// How long the background calculation [`update_ready`](Self::update_ready) reported took,
+    /// in seconds, once the chart collects it. A study whose run is this slow waits a multiple
+    /// of it before the next full recompute, instead of running back to back; the chart measures
+    /// [`update`](Self::update) itself when the default `None` is returned.
+    fn run_cost(&mut self) -> Option<f64> {
+        None
+    }
+
     /// Finishes a calculation running in the background, so the caller may read current values
     /// outside the live frame, as for export, snapshots and undo steps. The chart settles every
     /// study before it recalculates them all. The default does nothing.

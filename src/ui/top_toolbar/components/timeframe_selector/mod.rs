@@ -328,6 +328,17 @@ impl TimeframeSelector {
         }
     }
 
+    /// The intervals the menu offers, in menu order: the available presets and the user's
+    /// custom intervals, without the ones they hid.
+    pub fn timeframes(&self) -> Vec<Timeframe> {
+        PRESETS
+            .iter()
+            .chain(&self.custom_timeframes)
+            .copied()
+            .filter(|tf| self.supports(*tf) && !self.hidden_timeframes.contains(tf))
+            .collect()
+    }
+
     /// Use the supplied display and layout options.
     pub fn with_config(mut self, config: TimeframeSelectorConfig) -> Self {
         self.config = config;
@@ -867,6 +878,19 @@ impl ListItemContent for TimeframeRow<'_> {
 mod tests {
     use super::*;
     use crate::model::Timeframe as Model;
+
+    #[test]
+    fn the_offered_intervals_include_custom_ones_the_menu_shows() {
+        let custom = interval(7, TimeframeUnit::Minute);
+        let mut selector = TimeframeSelector::default();
+        selector.custom_timeframes.push(custom);
+        selector.hidden_timeframes.insert(Model::Min1);
+        let offered = selector.timeframes();
+        assert!(offered.contains(&custom));
+        assert!(!offered.contains(&Model::Min1));
+        selector.set_supported_timeframes(Some(vec![Model::Min5, custom]));
+        assert_eq!(selector.timeframes(), vec![Model::Min5, custom]);
+    }
 
     #[test]
     fn interval_buttons_retain_last_non_favorite_without_duplicates() {

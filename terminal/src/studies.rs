@@ -528,6 +528,10 @@ impl Terminal {
             IndicatorDialogAction::None | IndicatorDialogAction::Close => {}
             action => emitted.push(Action::Indicators(action)),
         }
+        // The study's interval input offers what the top toolbar offers.
+        state
+            .indicator_settings
+            .set_intervals(self.top_toolbar.timeframe_selector.timeframes());
         let edit = state.indicator_settings.show(ctx, theme);
         match state.settings_dialog.show(ctx, theme) {
             SettingsAction::None => {}

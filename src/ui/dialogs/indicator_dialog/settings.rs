@@ -47,6 +47,8 @@ pub struct IndicatorSettingsDialog {
     tab: Tab,
     current_interval: Option<Timeframe>,
     sources: Vec<(crate::studies::StudySource, String)>,
+    /// The chart's intervals, in its menu order; empty falls back to the built-in presets.
+    intervals: Vec<Timeframe>,
     overlay: bool,
     price_scale: bool,
     original: Option<crate::studies::StudySettingsSnapshot>,
@@ -71,6 +73,7 @@ impl Default for IndicatorSettingsDialog {
             tab: Tab::default(),
             current_interval: None,
             sources: Vec::new(),
+            intervals: Vec::new(),
             overlay: false,
             price_scale: false,
             original: None,
@@ -196,6 +199,12 @@ impl IndicatorSettingsDialog {
     /// Attach the host's storage, so saved templates outlive this session.
     pub fn set_storage(&mut self, storage: std::sync::Arc<dyn crate::services::Storage>) {
         self.templates.set_storage(storage);
+    }
+
+    /// The intervals the chart offers, such as its top toolbar menu lists, including the user's
+    /// custom ones. An empty list falls back to the built-in presets.
+    pub fn set_intervals(&mut self, intervals: Vec<Timeframe>) {
+        self.intervals = intervals;
     }
 
     /// Open on a chart study and offer its other studies as source inputs, excluding cycles.
@@ -477,6 +486,7 @@ impl IndicatorSettingsDialog {
                                                         ui,
                                                         input,
                                                         &self.sources,
+                                                        &self.intervals,
                                                         label,
                                                     );
                                                 if let Some(label) = label {
@@ -561,6 +571,7 @@ impl IndicatorSettingsDialog {
                                                     ui,
                                                     input,
                                                     &self.sources,
+                                                    &self.intervals,
                                                     Some(label.id),
                                                 )
                                                 .labelled_by(label.id);
@@ -882,7 +893,10 @@ impl IndicatorSettingsDialog {
                         }
                         Tab::Visibility => {
                             section_heading(ui, "Show on intervals", true);
-                            let mut intervals = Timeframe::all();
+                            let mut intervals = self.intervals.clone();
+                            if intervals.is_empty() {
+                                intervals = Timeframe::all();
+                            }
                             for interval in self
                                 .current_interval
                                 .iter()

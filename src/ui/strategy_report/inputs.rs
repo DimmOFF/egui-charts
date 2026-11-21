@@ -31,10 +31,11 @@ pub(crate) fn show_input(
     ui: &mut egui::Ui,
     input: &mut StudyInput,
     sources: &[(StudySource, String)],
+    intervals: &[Timeframe],
 ) -> bool {
     let previous = input.value.clone();
     let label = ui.label(l10n::text(ui.ctx(), &input.label));
-    let response = show_input_control(ui, input, sources, Some(label.id));
+    let response = show_input_control(ui, input, sources, intervals, Some(label.id));
     response.labelled_by(label.id);
     ui.end_row();
     previous != input.value
@@ -42,10 +43,13 @@ pub(crate) fn show_input(
 
 /// The widget of an input, without its label or grid row, for a row an editor lays out itself.
 /// `label` names the fields a control splits into, such as a custom interval's seconds.
+/// `intervals` are the chart's intervals, in the order its menu shows them; an empty list falls
+/// back to the built-in presets.
 pub(crate) fn show_input_control(
     ui: &mut egui::Ui,
     input: &mut StudyInput,
     sources: &[(StudySource, String)],
+    intervals: &[Timeframe],
     label: Option<egui::Id>,
 ) -> egui::Response {
     match (&input.kind, &mut input.value) {
@@ -120,8 +124,14 @@ pub(crate) fn show_input_control(
                 ))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(value, None, l10n::text(ui.ctx(), "Chart interval"));
-                    for tf in Timeframe::all() {
-                        ui.selectable_value(value, Some(tf), l10n::text(ui.ctx(), tf.to_string()));
+                    let presets = Timeframe::all();
+                    let intervals = if intervals.is_empty() {
+                        &presets
+                    } else {
+                        intervals
+                    };
+                    for tf in intervals {
+                        ui.selectable_value(value, Some(*tf), l10n::text(ui.ctx(), tf.to_string()));
                     }
                     if ui
                         .selectable_label(

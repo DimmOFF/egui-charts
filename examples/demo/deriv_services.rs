@@ -11,7 +11,7 @@ use egui_charts::services::{Events, Quotes, Storage, StoreKind};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-use super::deriv_feed::DERIV_PUBLIC_WS;
+use super::deriv_feed::{DERIV_PUBLIC_WS, RECONNECT};
 
 /// Watchlist quotes from Deriv's public tick stream. Each symbol also fetches the previous
 /// daily close, so the watchlist shows a real change instead of zero.
@@ -34,114 +34,143 @@ impl Quotes for DerivQuotes {
                         return;
                     }
                 };
-                runtime.block_on(async move {
-                    let (mut ws, _) = match connect_async(DERIV_PUBLIC_WS).await {
-                        Ok(pair) => pair,
-                        Err(error) => {
-                            eprintln!("Deriv quotes connection error: {error}");
-                            return;
-                        }
-                    };
-                    let history = serde_json::json!({
-                        "ticks_history": symbol,
-                        "count": 2,
-                        "end": "latest",
-                        "style": "candles",
-                        "granularity": 86400
-                    });
-                    if ws
-                        .send(Message::Text(history.to_string().into()))
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                    let mut prev_close = 0.0;
-                    while let Some(frame) = ws.next().await {
-                        match frame {
-                            Ok(Message::Text(text)) => {
-                                let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
-                                else {
-                                    continue;
-                                };
-                                if value.get("error").is_some() {
-                                    break;
-                                }
-                                let Some(candles) = value.get("candles").and_then(|v| v.as_array())
-                                else {
-                                    continue;
-                                };
-                                prev_close = candles
-                                    .first()
-                                    .and_then(|candle| candle.get("close")?.as_f64())
-                                    .unwrap_or(0.0);
-                                break;
-                            }
-                            Ok(Message::Ping(payload)) => {
-                                if ws.send(Message::Pong(payload)).await.is_err() {
-                                    return;
-                                }
-                            }
-                            Ok(Message::Close(_)) | Err(_) => return,
-                            Ok(_) => {}
-                        }
-                    }
-                    let request = serde_json::json!({ "ticks": symbol, "subscribe": 1 });
-                    if ws
-                        .send(Message::Text(request.to_string().into()))
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                    eprintln!("Deriv quotes subscribed: {symbol}");
-                    let mut fallback = None;
+                runtime.block_on(async {
+                    // Deriv drops the stream on a network blip and refuses a closed market; the
+                    // watchlist only subscribes again when its symbols change, so the worker
+                    // reconnects until it stops listening.
                     while events.is_active() {
-                        match ws.next().await {
-                            Some(Ok(Message::Text(text))) => {
-                                let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
-                                else {
-                                    continue;
-                                };
-                                if value.get("error").is_some() {
+                        let (mut ws, _) = match connect_async(DERIV_PUBLIC_WS).await {
+                            Ok(pair) => pair,
+                            Err(error) => {
+                                eprintln!("Deriv quotes connection error: {error}");
+                                tokio::time::sleep(RECONNECT).await;
+                                continue;
+                            }
+                        };
+                        let history = serde_json::json!({
+                            "ticks_history": symbol,
+                            "count": 2,
+                            "end": "latest",
+                            "style": "candles",
+                            "granularity": 86400
+                        });
+                        if ws
+                            .send(Message::Text(history.to_string().into()))
+                            .await
+                            .is_err()
+                        {
+                            tokio::time::sleep(RECONNECT).await;
+                            continue;
+                        }
+                        let mut prev_close = 0.0;
+                        let mut closed = false;
+                        while let Some(frame) = ws.next().await {
+                            match frame {
+                                Ok(Message::Text(text)) => {
+                                    let Ok(value) =
+                                        serde_json::from_str::<serde_json::Value>(&text)
+                                    else {
+                                        continue;
+                                    };
+                                    if value.get("error").is_some() {
+                                        closed = true;
+                                        break;
+                                    }
+                                    let Some(candles) =
+                                        value.get("candles").and_then(|v| v.as_array())
+                                    else {
+                                        continue;
+                                    };
+                                    prev_close = candles
+                                        .first()
+                                        .and_then(|candle| candle.get("close")?.as_f64())
+                                        .unwrap_or(0.0);
                                     break;
                                 }
-                                let Some(tick) = value.get("tick") else {
-                                    continue;
-                                };
-                                let Some(epoch) = tick.get("epoch").and_then(|v| v.as_i64()) else {
-                                    continue;
-                                };
-                                let Some(price) = tick.get("quote").and_then(|v| v.as_f64()) else {
-                                    continue;
-                                };
-                                if !price.is_finite() || price <= 0.0 {
-                                    continue;
+                                Ok(Message::Ping(payload)) => {
+                                    if ws.send(Message::Pong(payload)).await.is_err() {
+                                        closed = true;
+                                        break;
+                                    }
                                 }
-                                let Some(time) = Utc.timestamp_opt(epoch, 0).single() else {
-                                    continue;
-                                };
-                                let reference = if prev_close > 0.0 {
-                                    prev_close
-                                } else {
-                                    *fallback.get_or_insert(price)
-                                };
-                                events.push((symbol.clone(), Quote::new(price, reference, time)));
-                            }
-                            Some(Ok(Message::Ping(payload))) => {
-                                if ws.send(Message::Pong(payload)).await.is_err() {
+                                Ok(Message::Close(_)) | Err(_) => {
+                                    closed = true;
                                     break;
                                 }
-                            }
-                            Some(Ok(Message::Close(_))) | None => break,
-                            Some(Ok(_)) => {}
-                            Some(Err(error)) => {
-                                eprintln!("Deriv quotes WebSocket error: {error}");
-                                break;
+                                Ok(_) => {}
                             }
                         }
+                        if !closed {
+                            let request = serde_json::json!({ "ticks": symbol, "subscribe": 1 });
+                            if ws
+                                .send(Message::Text(request.to_string().into()))
+                                .await
+                                .is_err()
+                            {
+                                closed = true;
+                            }
+                        }
+                        if !closed {
+                            eprintln!("Deriv quotes subscribed: {symbol}");
+                            let mut fallback = None;
+                            while events.is_active() {
+                                match ws.next().await {
+                                    Some(Ok(Message::Text(text))) => {
+                                        let Ok(value) =
+                                            serde_json::from_str::<serde_json::Value>(&text)
+                                        else {
+                                            continue;
+                                        };
+                                        if value.get("error").is_some() {
+                                            break;
+                                        }
+                                        let Some(tick) = value.get("tick") else {
+                                            continue;
+                                        };
+                                        let Some(epoch) =
+                                            tick.get("epoch").and_then(|v| v.as_i64())
+                                        else {
+                                            continue;
+                                        };
+                                        let Some(price) =
+                                            tick.get("quote").and_then(|v| v.as_f64())
+                                        else {
+                                            continue;
+                                        };
+                                        if !price.is_finite() || price <= 0.0 {
+                                            continue;
+                                        }
+                                        let Some(time) = Utc.timestamp_opt(epoch, 0).single()
+                                        else {
+                                            continue;
+                                        };
+                                        let reference = if prev_close > 0.0 {
+                                            prev_close
+                                        } else {
+                                            *fallback.get_or_insert(price)
+                                        };
+                                        events.push((
+                                            symbol.clone(),
+                                            Quote::new(price, reference, time),
+                                        ));
+                                    }
+                                    Some(Ok(Message::Ping(payload))) => {
+                                        if ws.send(Message::Pong(payload)).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Some(Ok(Message::Close(_))) | None => break,
+                                    Some(Ok(_)) => {}
+                                    Some(Err(error)) => {
+                                        eprintln!("Deriv quotes WebSocket error: {error}");
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        eprintln!("Deriv quotes stream ended: {symbol}");
+                        tokio::time::sleep(RECONNECT).await;
                     }
-                    eprintln!("Deriv quotes stream ended: {symbol}");
                 });
             });
         }

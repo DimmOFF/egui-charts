@@ -20,6 +20,9 @@ const SPOT_WS: &str = "wss://stream.binance.com:9443/ws";
 /// Futures market data is served on the combined-stream route; the plain one stays silent.
 const FUTURES_WS: &str = "wss://fstream.binance.com/market/stream?streams=";
 
+/// How long a closed live stream waits before it connects again.
+const LIVE_RETRY: Duration = Duration::from_secs(5);
+
 /// Binance serves at most this many klines per history request.
 const HISTORY_COUNT: usize = 1000;
 
@@ -204,71 +207,80 @@ impl Datafeed for BinanceFeed {
                         return;
                     }
                 };
-                sink.set_status(FeedStatus::Connecting);
-                runtime.block_on(async move {
-                    let (mut ws, _) = match connect_async(&stream).await {
-                        Ok(pair) => pair,
-                        Err(error) => {
-                            eprintln!("Binance live connection error: {error}");
-                            sink.set_status(FeedStatus::Disconnected);
-                            return;
-                        }
-                    };
-                    eprintln!("Binance live trade stream subscribed: {symbol}");
-                    sink.set_status(FeedStatus::Live);
-                    while sink.is_active() {
-                        match ws.next().await {
-                            Some(Ok(Message::Text(text))) => {
-                                let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
-                                else {
-                                    continue;
-                                };
-                                let value = payload(&value);
-                                if value.get("e").and_then(|v| v.as_str()) != Some("aggTrade") {
-                                    continue;
-                                }
-                                let price = value.get("p").and_then(Self::number);
-                                let size = value.get("q").and_then(Self::number);
-                                let time = value
-                                    .get("T")
-                                    .and_then(|v| v.as_i64())
-                                    .and_then(|ms| Utc.timestamp_millis_opt(ms).single());
-                                let (Some(price), Some(size), Some(time)) = (price, size, time)
-                                else {
-                                    continue;
-                                };
-                                if !price.is_finite() || price <= 0.0 {
-                                    continue;
-                                }
-                                // `m` names the buyer as the maker, so the aggressor sold.
-                                let side = if value.get("m").and_then(|v| v.as_bool()) == Some(true)
-                                {
-                                    OrderSide::Sell
-                                } else {
-                                    OrderSide::Buy
-                                };
-                                let mut tick = Tick::new(time, price, size, Some(side));
-                                if let Some(id) = value.get("a").and_then(|v| v.as_u64()) {
-                                    tick = tick.with_id(id);
-                                }
-                                sink.push_tick(tick);
+                // Binance closes every live stream after a day and drops it on a network blip;
+                // the chart only asks once, so the worker reconnects until it stops listening.
+                while sink.is_active() {
+                    sink.set_status(FeedStatus::Connecting);
+                    runtime.block_on(async {
+                        let (mut ws, _) = match connect_async(&stream).await {
+                            Ok(pair) => pair,
+                            Err(error) => {
+                                eprintln!("Binance live connection error: {error}");
+                                sink.set_status(FeedStatus::Disconnected);
+                                return;
                             }
-                            Some(Ok(Message::Ping(payload))) => {
-                                if ws.send(Message::Pong(payload)).await.is_err() {
+                        };
+                        eprintln!("Binance live trade stream subscribed: {symbol}");
+                        sink.set_status(FeedStatus::Live);
+                        while sink.is_active() {
+                            match ws.next().await {
+                                Some(Ok(Message::Text(text))) => {
+                                    let Ok(value) =
+                                        serde_json::from_str::<serde_json::Value>(&text)
+                                    else {
+                                        continue;
+                                    };
+                                    let value = payload(&value);
+                                    if value.get("e").and_then(|v| v.as_str()) != Some("aggTrade") {
+                                        continue;
+                                    }
+                                    let price = value.get("p").and_then(Self::number);
+                                    let size = value.get("q").and_then(Self::number);
+                                    let time = value
+                                        .get("T")
+                                        .and_then(|v| v.as_i64())
+                                        .and_then(|ms| Utc.timestamp_millis_opt(ms).single());
+                                    let (Some(price), Some(size), Some(time)) = (price, size, time)
+                                    else {
+                                        continue;
+                                    };
+                                    if !price.is_finite() || price <= 0.0 {
+                                        continue;
+                                    }
+                                    // `m` names the buyer as the maker, so the aggressor sold.
+                                    let side =
+                                        if value.get("m").and_then(|v| v.as_bool()) == Some(true) {
+                                            OrderSide::Sell
+                                        } else {
+                                            OrderSide::Buy
+                                        };
+                                    let mut tick = Tick::new(time, price, size, Some(side));
+                                    if let Some(id) = value.get("a").and_then(|v| v.as_u64()) {
+                                        tick = tick.with_id(id);
+                                    }
+                                    sink.push_tick(tick);
+                                }
+                                Some(Ok(Message::Ping(payload))) => {
+                                    if ws.send(Message::Pong(payload)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(Message::Close(_))) | None => break,
+                                Some(Ok(_)) => {}
+                                Some(Err(error)) => {
+                                    eprintln!("Binance live WebSocket error: {error}");
                                     break;
                                 }
                             }
-                            Some(Ok(Message::Close(_))) | None => break,
-                            Some(Ok(_)) => {}
-                            Some(Err(error)) => {
-                                eprintln!("Binance live WebSocket error: {error}");
-                                break;
-                            }
                         }
+                        sink.set_status(FeedStatus::Disconnected);
+                        eprintln!("Binance live trade stream ended: {symbol}");
+                    });
+                    if !sink.is_active() {
+                        break;
                     }
-                    sink.set_status(FeedStatus::Disconnected);
-                    eprintln!("Binance live trade stream ended: {symbol}");
-                });
+                    std::thread::sleep(LIVE_RETRY);
+                }
             });
         if let Err(error) = spawn {
             eprintln!("Could not start Binance stream worker: {error}");
@@ -297,56 +309,64 @@ impl Quotes for BinanceQuotes {
                         return;
                     }
                 };
-                runtime.block_on(async move {
+                runtime.block_on(async {
                     let stream = stream_url(&symbol, "miniTicker");
-                    let (mut ws, _) = match connect_async(&stream).await {
-                        Ok(pair) => pair,
-                        Err(error) => {
-                            eprintln!("Binance quotes connection error: {error}");
-                            return;
-                        }
-                    };
-                    eprintln!("Binance quotes subscribed: {symbol}");
                     let mut fallback = None;
+                    // The watchlist only subscribes again when its symbols change, so a stream
+                    // Binance closes stays closed until this worker connects it again.
                     while events.is_active() {
-                        match ws.next().await {
-                            Some(Ok(Message::Text(text))) => {
-                                let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
-                                else {
-                                    continue;
-                                };
-                                let value = payload(&value);
-                                let price = value.get("c").and_then(BinanceFeed::number);
-                                let open = value.get("o").and_then(BinanceFeed::number);
-                                let time = value
-                                    .get("E")
-                                    .and_then(|v| v.as_i64())
-                                    .and_then(|ms| Utc.timestamp_millis_opt(ms).single());
-                                let (Some(price), Some(time)) = (price, time) else {
-                                    continue;
-                                };
-                                if !price.is_finite() || price <= 0.0 {
-                                    continue;
-                                }
-                                let reference = open
-                                    .filter(|open| open.is_finite() && *open > 0.0)
-                                    .unwrap_or_else(|| *fallback.get_or_insert(price));
-                                events.push((symbol.clone(), Quote::new(price, reference, time)));
+                        let (mut ws, _) = match connect_async(&stream).await {
+                            Ok(pair) => pair,
+                            Err(error) => {
+                                eprintln!("Binance quotes connection error: {error}");
+                                tokio::time::sleep(LIVE_RETRY).await;
+                                continue;
                             }
-                            Some(Ok(Message::Ping(payload))) => {
-                                if ws.send(Message::Pong(payload)).await.is_err() {
+                        };
+                        eprintln!("Binance quotes subscribed: {symbol}");
+                        while events.is_active() {
+                            match ws.next().await {
+                                Some(Ok(Message::Text(text))) => {
+                                    let Ok(value) =
+                                        serde_json::from_str::<serde_json::Value>(&text)
+                                    else {
+                                        continue;
+                                    };
+                                    let value = payload(&value);
+                                    let price = value.get("c").and_then(BinanceFeed::number);
+                                    let open = value.get("o").and_then(BinanceFeed::number);
+                                    let time = value
+                                        .get("E")
+                                        .and_then(|v| v.as_i64())
+                                        .and_then(|ms| Utc.timestamp_millis_opt(ms).single());
+                                    let (Some(price), Some(time)) = (price, time) else {
+                                        continue;
+                                    };
+                                    if !price.is_finite() || price <= 0.0 {
+                                        continue;
+                                    }
+                                    let reference = open
+                                        .filter(|open| open.is_finite() && *open > 0.0)
+                                        .unwrap_or_else(|| *fallback.get_or_insert(price));
+                                    events
+                                        .push((symbol.clone(), Quote::new(price, reference, time)));
+                                }
+                                Some(Ok(Message::Ping(payload))) => {
+                                    if ws.send(Message::Pong(payload)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(Message::Close(_))) | None => break,
+                                Some(Ok(_)) => {}
+                                Some(Err(error)) => {
+                                    eprintln!("Binance quotes WebSocket error: {error}");
                                     break;
                                 }
                             }
-                            Some(Ok(Message::Close(_))) | None => break,
-                            Some(Ok(_)) => {}
-                            Some(Err(error)) => {
-                                eprintln!("Binance quotes WebSocket error: {error}");
-                                break;
-                            }
                         }
+                        eprintln!("Binance quotes stream ended: {symbol}");
+                        tokio::time::sleep(LIVE_RETRY).await;
                     }
-                    eprintln!("Binance quotes stream ended: {symbol}");
                 });
             });
         }

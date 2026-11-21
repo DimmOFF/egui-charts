@@ -7,11 +7,15 @@ use egui_charts::data::{
 use egui_charts::model::{Bar, Instrument, Tick, Timeframe};
 use futures_util::{SinkExt, StreamExt};
 use std::num::NonZeroU64;
+use std::time::Duration;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use super::catalog::Symbols;
 
 pub const DERIV_PUBLIC_WS: &str = "wss://api.derivws.com/trading/v1/options/ws/public";
+
+/// How long a closed or refused live stream waits before it connects again.
+pub(super) const RECONNECT: Duration = Duration::from_secs(10);
 
 /// Deriv symbols offered by the symbol search and the terminal's symbol picker.
 pub const SYMBOLS: &[(&str, &str)] = &[
@@ -259,78 +263,94 @@ impl Datafeed for DerivFeed {
                     }
                 };
                 sink.set_status(FeedStatus::Connecting);
-                runtime.block_on(async move {
-                    let (mut ws, _) = match connect_async(DERIV_PUBLIC_WS).await {
-                        Ok(pair) => pair,
-                        Err(error) => {
-                            eprintln!("Deriv live connection error: {error}");
+                // Deriv drops the stream on a network blip and refuses a closed market; the chart
+                // only asks once, so the worker reconnects until it stops listening.
+                while sink.is_active() {
+                    runtime.block_on(async {
+                        let (mut ws, _) = match connect_async(DERIV_PUBLIC_WS).await {
+                            Ok(pair) => pair,
+                            Err(error) => {
+                                eprintln!("Deriv live connection error: {error}");
+                                sink.set_status(FeedStatus::Disconnected);
+                                return;
+                            }
+                        };
+                        let request = serde_json::json!({ "ticks": symbol, "subscribe": 1 });
+                        let request = Message::Text(request.to_string().into());
+                        if let Err(error) = ws.send(request).await {
+                            eprintln!("Deriv live subscribe send error: {error}");
                             sink.set_status(FeedStatus::Disconnected);
                             return;
                         }
-                    };
-                    let request = serde_json::json!({ "ticks": symbol, "subscribe": 1 });
-                    if let Err(error) = ws.send(Message::Text(request.to_string().into())).await {
-                        eprintln!("Deriv live subscribe send error: {error}");
-                        sink.set_status(FeedStatus::Disconnected);
-                        return;
-                    }
-                    eprintln!("Deriv live tick stream subscribed: {symbol}");
-                    sink.set_status(FeedStatus::Live);
-                    while sink.is_active() {
-                        match ws.next().await {
-                            Some(Ok(Message::Text(text))) => {
-                                let value: serde_json::Value = match serde_json::from_str(&text) {
-                                    Ok(value) => value,
-                                    Err(error) => {
-                                        eprintln!("Invalid Deriv tick JSON: {error}");
+                        eprintln!("Deriv live tick stream subscribed: {symbol}");
+                        sink.set_status(FeedStatus::Live);
+                        while sink.is_active() {
+                            match ws.next().await {
+                                Some(Ok(Message::Text(text))) => {
+                                    let value: serde_json::Value =
+                                        match serde_json::from_str(&text) {
+                                            Ok(value) => value,
+                                            Err(error) => {
+                                                eprintln!("Invalid Deriv tick JSON: {error}");
+                                                continue;
+                                            }
+                                        };
+                                    if let Some(error) = value.get("error") {
+                                        eprintln!("Deriv tick API error: {error}");
+                                        sink.report_error(egui_charts::data::FeedError::Other(
+                                            error.to_string(),
+                                        ));
+                                        break;
+                                    }
+                                    if value.get("msg_type").and_then(|v| v.as_str())
+                                        != Some("tick")
+                                    {
                                         continue;
                                     }
-                                };
-                                if let Some(error) = value.get("error") {
-                                    eprintln!("Deriv tick API error: {error}");
-                                    sink.report_error(egui_charts::data::FeedError::Other(
-                                        error.to_string(),
-                                    ));
+                                    let Some(tick) = value.get("tick") else {
+                                        continue;
+                                    };
+                                    let Some(epoch) =
+                                        tick.get("epoch").and_then(|v| v.as_i64())
+                                    else {
+                                        continue;
+                                    };
+                                    let Some(quote) = tick.get("quote").and_then(|v| v.as_f64())
+                                    else {
+                                        continue;
+                                    };
+                                    if epoch <= 0 || !quote.is_finite() || quote <= 0.0 {
+                                        continue;
+                                    }
+                                    let Some(time) = Utc.timestamp_opt(epoch, 0).single() else {
+                                        continue;
+                                    };
+                                    // The public ticks endpoint supplies a quote, not trade side
+                                    // or volume.
+                                    sink.push_tick(Tick::new(time, quote, 0.0, None));
+                                }
+                                Some(Ok(Message::Ping(payload))) => {
+                                    if let Err(error) = ws.send(Message::Pong(payload)).await {
+                                        eprintln!("Deriv live pong error: {error}");
+                                        break;
+                                    }
+                                }
+                                Some(Ok(Message::Close(_))) | None => break,
+                                Some(Ok(_)) => {}
+                                Some(Err(error)) => {
+                                    eprintln!("Deriv live WebSocket error: {error}");
                                     break;
                                 }
-                                if value.get("msg_type").and_then(|v| v.as_str()) != Some("tick") {
-                                    continue;
-                                }
-                                let Some(tick) = value.get("tick") else {
-                                    continue;
-                                };
-                                let Some(epoch) = tick.get("epoch").and_then(|v| v.as_i64()) else {
-                                    continue;
-                                };
-                                let Some(quote) = tick.get("quote").and_then(|v| v.as_f64()) else {
-                                    continue;
-                                };
-                                if epoch <= 0 || !quote.is_finite() || quote <= 0.0 {
-                                    continue;
-                                }
-                                let Some(time) = Utc.timestamp_opt(epoch, 0).single() else {
-                                    continue;
-                                };
-                                // The public ticks endpoint supplies a quote, not trade side or volume.
-                                sink.push_tick(Tick::new(time, quote, 0.0, None));
-                            }
-                            Some(Ok(Message::Ping(payload))) => {
-                                if let Err(error) = ws.send(Message::Pong(payload)).await {
-                                    eprintln!("Deriv live pong error: {error}");
-                                    break;
-                                }
-                            }
-                            Some(Ok(Message::Close(_))) | None => break,
-                            Some(Ok(_)) => {}
-                            Some(Err(error)) => {
-                                eprintln!("Deriv live WebSocket error: {error}");
-                                break;
                             }
                         }
+                        sink.set_status(FeedStatus::Disconnected);
+                        eprintln!("Deriv live tick stream ended: {symbol}");
+                    });
+                    if !sink.is_active() {
+                        break;
                     }
-                    sink.set_status(FeedStatus::Disconnected);
-                    eprintln!("Deriv live tick stream ended: {symbol}");
-                });
+                    std::thread::sleep(RECONNECT);
+                }
             });
         if let Err(error) = spawn {
             eprintln!("Could not start Deriv stream worker: {error}");

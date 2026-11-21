@@ -229,8 +229,6 @@ fn build_terminal(
     );
     // Deriv's public candles carry no volume; Binance's do.
     terminal.chart_mut().config_mut().show_volume = false;
-    // The values tooltip card is off; the legend still shows the hovered bar's values.
-    terminal.chart_mut().set_tooltip_enabled(false);
     // TradingView-like wheel zoom: the plain wheel keeps the right bar in place, Ctrl/Cmd zooms
     // around the pointer.
     let mut chart_options = terminal.chart().chart_options().clone();

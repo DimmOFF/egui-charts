@@ -61,6 +61,11 @@ pub(super) struct State {
 }
 
 impl Terminal {
+    /// Whether the toolbar switch shows the values readout, and only while the pointer is held.
+    pub(super) fn values_tooltip_on(&self) -> bool {
+        self.drawings.toolbar.state.values_tooltip_on_long_press
+    }
+
     pub(super) fn drawings_init(&mut self) {
         self.set_control_visible(Control::ObjectTree, true);
         // The rows of positions, orders and templates belong to features the terminal performs
@@ -346,6 +351,8 @@ impl Terminal {
                     .set_eraser_mode(cursor == CursorType::Eraser);
             }
             DrawingToolbarAction::ToggleValuesTooltip => {
+                // One switch: off hides the readout, on leaves it to a long press.
+                chart.set_tooltip_enabled(values_tooltip);
                 chart.set_tooltip_on_long_press(values_tooltip);
             }
             DrawingToolbarAction::SelectTool(tool) => {
@@ -727,6 +734,21 @@ mod tests {
             frame(&mut terminal, SIZE, vec![]);
         }
         terminal
+    }
+
+    /// A chart arrives with the readout hidden; the toolbar switch alone turns it on, and only
+    /// as a long press.
+    #[test]
+    fn the_values_readout_follows_the_long_press_switch() {
+        let mut terminal = ready();
+        let readout = |terminal: &Terminal| {
+            let tooltip = &terminal.chart().chart_options().tooltip;
+            (tooltip.enabled, tooltip.on_long_press)
+        };
+        assert_eq!(readout(&terminal), (false, false));
+        terminal.drawings.toolbar.state.values_tooltip_on_long_press = true;
+        terminal.edit_with_drawing_toolbar(DrawingToolbarAction::ToggleValuesTooltip);
+        assert_eq!(readout(&terminal), (true, true));
     }
 
     /// The host receives the Image request after placement on the active chart.

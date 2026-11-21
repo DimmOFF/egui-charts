@@ -57,8 +57,12 @@ impl Terminal {
     /// Connects chart slot `index` to the services the chart consumes.
     pub(super) fn wire_slot(&mut self, index: usize) {
         let services = &self.services;
+        let values_tooltip = self.values_tooltip_on();
         let chart = &mut self.charts[index];
         chart.config_mut().skip_background = true;
+        // A chart the library hands over with the readout on must follow the toolbar switch.
+        chart.set_tooltip_enabled(values_tooltip);
+        chart.set_tooltip_on_long_press(values_tooltip);
         if let Some(storage) = &services.storage {
             chart.set_storage(storage.clone());
         }

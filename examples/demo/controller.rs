@@ -10052,8 +10052,8 @@ mod tests {
         for _ in 0..3 {
             frame(&mut app);
         }
-        let clock = egui_charts::model::BarClock::new(timeframe)
-            .with_timezone(egui_charts::config::TimezoneMode::nyse().to_tz().unwrap());
+        // The venue is UTC for this continuous symbol, so the display zone must not move a bucket.
+        let clock = egui_charts::model::BarClock::new(timeframe);
         assert!(
             app.chart.bars(SeriesId::MAIN).len() >= 210,
             "coarse intervals need older bar history beyond the trade buffer"
@@ -10062,7 +10062,7 @@ mod tests {
         assert_eq!(
             app.chart.bars(SeriesId::MAIN).last().unwrap().time,
             clock.bar_open(last_trade),
-            "feed must use the selected local calendar"
+            "feed must use the venue calendar, not the display zone"
         );
     }
 

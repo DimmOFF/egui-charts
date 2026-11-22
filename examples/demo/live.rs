@@ -2714,13 +2714,14 @@ mod tests {
                 let join = expected
                     .iter()
                     .find(|bar| {
-                        bar.time == "2026-10-23T16:45:00Z".parse::<DateTime<Utc>>().unwrap()
+                        bar.time == "2026-10-23T16:30:00Z".parse::<DateTime<Utc>>().unwrap()
                     })
                     .unwrap();
-                // Independently folded across the archived and retained executions.
+                // Independently folded across the archived and retained executions. The venue
+                // is UTC, so the bucket stands on the UTC grid whatever the display zone.
                 for (actual, expected) in [join.open, join.high, join.low, join.close, join.volume]
                     .into_iter()
-                    .zip([784.98, 787.37, 783.51, 785.34, 387_265.0])
+                    .zip([784.55, 787.37, 783.71, 785.68, 324_388.0])
                 {
                     assert!((actual - expected).abs() < 1e-9);
                 }

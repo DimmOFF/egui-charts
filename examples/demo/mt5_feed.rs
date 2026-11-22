@@ -10,7 +10,7 @@ use egui_charts::data::{
     Datafeed, FeedCapabilities, FeedError, FeedStatus, HistoryPage, HistoryRequest, Reply,
     Subscription,
 };
-use egui_charts::model::{Bar, Instrument, Quote, SymbolType, Tick, Timeframe};
+use egui_charts::model::{Bar, Instrument, Quote, SymbolType, Tick, Timeframe, TimezoneId};
 use egui_charts::services::{Events, Quotes};
 use mt5_rs::Mt5Client;
 use std::collections::HashMap;
@@ -111,6 +111,11 @@ impl Connection {
         let Ok(client) = self.client() else {
             return Vec::new();
         };
+        // Bars and ticks are stamped in server time, so the broker's midnight dates the candles.
+        // shortcut: a fixed offset does not follow the broker's DST; measure the zone again at
+        // open once the terminal exposes its own time zone name.
+        let venue = TimezoneId::fixed_offset(self.offset().clamp(-86_399, 86_399) as i32)
+            .unwrap_or_else(TimezoneId::utc);
         match client.symbols_get() {
             Ok(symbols) => symbols
                 .into_iter()
@@ -119,6 +124,7 @@ impl Connection {
                         .with_description(&symbol.description)
                         .with_exchange("MT5")
                         .with_symbol_type(symbol_type(&symbol.path))
+                        .with_time_zone(venue.clone())
                 })
                 .collect(),
             Err(error) => {

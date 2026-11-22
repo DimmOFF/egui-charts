@@ -202,7 +202,9 @@ impl Datafeed for MappedFeed {
     fn resolve(&self, symbol: &str, reply: Reply<Instrument>) {
         // Any symbol resolves. One the service does not know fails there, with its status.
         let timeframes = self.shared.profile.intervals.iter().map(|row| row.chart);
-        let instrument = Instrument::new(symbol).with_supported_timeframes(timeframes);
+        let instrument = Instrument::new(symbol)
+            .with_supported_timeframes(timeframes)
+            .with_time_zone(self.shared.profile.time_zone.clone());
         // The footprint and the volume profiles group trades by the price step.
         let instrument = match self.shared.profile.tick_size {
             Some(step) => instrument.with_tick_size(step),
@@ -1465,9 +1467,9 @@ pub(crate) mod tests {
                     vec![(1794407100, Some([100.0, 101.0, 99.5, 100.5, 0.0])), (1794407280, None), B2, B3, B4, B5],
                 )
             },
-            // Daily rows carry a date. On a chart in New York a day opens at 05:00 UTC in
-            // November, and that is the stamp: 00:00 UTC on 11 November is 1794355200, so the
-            // dates 5, 6, 9, 10 and 11 November are 1794355200 - n * 86400 + 18000 for n = 6, 5,
+            // Daily rows carry a date, and the profile's zone dates them: at UTC a day opens at
+            // 00:00, whatever zone the chart displays. 00:00 UTC on 11 November is 1794355200,
+            // so the dates 5, 6, 9, 10 and 11 November are 1794355200 - n * 86400 for n = 6, 5,
             // 2, 1 and 0. The page before 10 November ends on the 9th, and the page before
             // 5 November on the 4th.
             Case {
@@ -1498,11 +1500,11 @@ pub(crate) mod tests {
                         "GET /bars?symbol=ABC&interval=1d&to=2026-11-04&limit=3",
                     ],
                     vec![
-                        (1793854800, Some([100.0, 101.0, 99.5, 100.5, 1000.0])),
-                        (1793941200, Some([100.5, 102.0, 100.0, 101.5, 1200.0])),
-                        (1794200400, Some([101.5, 101.75, 100.25, 100.75, 900.0])),
-                        (1794286800, Some([100.75, 103.0, 100.5, 102.5, 1500.0])),
-                        (1794373200, Some([102.5, 102.75, 101.0, 101.25, 800.0])),
+                        (1793836800, Some([100.0, 101.0, 99.5, 100.5, 1000.0])),
+                        (1793923200, Some([100.5, 102.0, 100.0, 101.5, 1200.0])),
+                        (1794182400, Some([101.5, 101.75, 100.25, 100.75, 900.0])),
+                        (1794268800, Some([100.75, 103.0, 100.5, 102.5, 1500.0])),
+                        (1794355200, Some([102.5, 102.75, 101.0, 101.25, 800.0])),
                     ],
                 )
             },

@@ -124,13 +124,12 @@ fn clock(request: &StudyDataRequest, instrument: Option<&Instrument>, extended: 
     let timeframe = request.timeframe.unwrap_or_default();
     let mut clock = BarClock::new(timeframe);
     if let Some(instrument) = instrument {
+        // The venue's calendar buckets study bars too: daily and longer bars are trading dates.
         let zone = instrument
             .time_zone
             .clone()
             .unwrap_or_else(crate::model::TimezoneId::utc);
-        if timeframe.duration_ms() < Timeframe::Day1.duration_ms() {
-            clock = clock.with_timezone(zone.clone());
-        }
+        clock = clock.with_timezone(zone.clone());
         if let Some(session) = &instrument.session {
             clock = clock.with_session(zone, session.clone(), extended);
         }

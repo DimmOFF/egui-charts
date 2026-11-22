@@ -1828,10 +1828,11 @@ mod tests {
         app.chart.bars(SeriesId::MAIN).to_vec()
     }
 
-    /// With an exchange session, the chart shows the bar the replay is on. Under UTC with
-    /// extended hours, the daily bar of Tuesday 10 November 2026 closes with its post-market at
-    /// 01:00 UTC on Wednesday, an hour after its date ends. With regular hours in New York, the
-    /// hourly bar from 10:30 on Wednesday 11 November closes at 11:30.
+    /// With an exchange session, the chart shows the bar the replay is on. The venue dates the
+    /// daily bar of Tuesday 10 November 2026 at New York midnight, 05:00 UTC; with extended
+    /// hours it closes with its post-market at 01:00 UTC on Wednesday, an hour after its date
+    /// ends. With regular hours in New York, the hourly bar from 10:30 on Wednesday 11 November
+    /// closes at 11:30, whatever zone the chart displays.
     #[test]
     fn session_replay_shows_the_bar_at_the_cursor() {
         for (session, zone, timeframe, time) in [
@@ -1839,7 +1840,7 @@ mod tests {
                 SessionType::ETH,
                 "UTC",
                 Timeframe::Day1,
-                "2026-11-10T00:00:00Z",
+                "2026-11-10T05:00:00Z",
             ),
             (
                 SessionType::RTH,

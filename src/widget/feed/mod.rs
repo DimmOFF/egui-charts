@@ -1025,14 +1025,19 @@ impl Chart {
     }
 
     /// Calendar boundaries selected by the chart, including the resolved exchange or local zone.
-    /// Its days are those that date the bars: bars of a day or longer given without a feed run
-    /// on UTC days under a display zone behind UTC unless they sit at its midnight, as
-    /// [`format_time`](Self::format_time) reads them.
+    /// A chart of a feed cuts its bars on the venue's calendar, so its session and trading dates
+    /// stay the exchange's whatever the display zone; the display zone only labels them. Bars of
+    /// a day or longer given without a feed run on UTC days under a display zone behind UTC
+    /// unless they sit at its midnight, as [`format_time`](Self::format_time) reads them.
     pub fn bar_clock(&self) -> BarClock {
         let clock = BarClock::new(self.timeframe.unwrap_or_default());
-        let clock = match self.calendar_timezone() {
-            Some(zone) => clock.with_timezone(zone),
-            None => clock.with_local_timezone(),
+        let clock = if self.feed_link.is_some() {
+            clock.with_timezone(self.venue_timezone())
+        } else {
+            match self.calendar_timezone() {
+                Some(zone) => clock.with_timezone(zone),
+                None => clock.with_local_timezone(),
+            }
         };
         match self.instrument().and_then(|instrument| {
             Some((

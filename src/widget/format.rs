@@ -83,20 +83,19 @@ impl Chart {
             &self.display_timezone(),
             timeframe,
         );
-        // Calendar bars encode their trading date in the feed's selected zone.
-        let session_open = if self.feed_link.is_some() && timeframe.duration_ms() >= 86_400_000 {
-            let date = match self.display_timezone() {
-                crate::scales::TimezoneMode::Local => {
-                    last.time.with_timezone(&chrono::Local).date_naive()
-                }
-                zone => last
-                    .time
-                    .with_timezone(&zone.to_tz().unwrap_or(crate::model::TimezoneId::utc()))
-                    .date_naive(),
-            };
-            date.and_hms_opt(0, 0, 0)?.and_utc()
-        } else {
-            last.time
+        // Calendar bars close on the venue's trading date, whatever the display zone.
+        let session_open = match self
+            .feed_link
+            .as_ref()
+            .filter(|_| timeframe.duration_ms() >= 86_400_000)
+        {
+            Some(link) => link
+                .clock
+                .sessions()
+                .trading_date(last.time)
+                .and_hms_opt(0, 0, 0)?
+                .and_utc(),
+            None => last.time,
         };
         let session_close = session.bar_session_close(session_open, timeframe, self.extended_hours);
         let boundary = self
@@ -178,18 +177,35 @@ impl Chart {
         }
     }
 
+    /// The zone whose calendar dates the venue's bars: the [instrument](Self::instrument)'s, or
+    /// UTC when it names none. The chart's display zone never moves a candle boundary.
+    pub(super) fn venue_timezone(&self) -> crate::model::TimezoneId {
+        self.instrument()
+            .and_then(|instrument| instrument.time_zone.clone())
+            .unwrap_or_else(crate::model::TimezoneId::utc)
+    }
+
     /// The zone that dates the bars. Supplied bars of a day or longer carry their trading date at
     /// 00:00 UTC. A display zone behind UTC shows that stamp as the evening before, so there they
     /// read in UTC unless they sit at its midnight; UTC gives a bar at that midnight the same
     /// date. Other zones keep the date of the stamp and of their own midnight, so they read in
-    /// the display zone, as intraday bars and the bars of the chart's feed always do. Bar replay
-    /// decides on the history it retains, since its window is cut on this zone's calendar.
+    /// the display zone, as intraday bars always do. A feed's daily and longer bars instead read
+    /// in its venue's zone, which dates them. Bar replay decides on the history it retains, since
+    /// its window is cut on this zone's calendar.
     /// `bar_seconds` gives [`time_label_seconds`](Self::time_label_seconds), read only for
     /// supplied bars on a time interval.
     pub(crate) fn label_timezone(
         &self,
         bar_seconds: impl FnOnce() -> i64,
     ) -> crate::scales::TimezoneMode {
+        let calendar = !self
+            .timeframe
+            .is_some_and(crate::model::Timeframe::is_trade_based);
+        let daily = bar_seconds() >= 86_400;
+        // A feed dates its calendar bars in the venue's zone, as their trading date is cut there.
+        if self.feed_link.is_some() && calendar && daily {
+            return crate::scales::TimezoneMode::Exchange(self.venue_timezone());
+        }
         let zone = self.display_timezone();
         let wall = |bar: &crate::model::Bar| match &zone {
             crate::scales::TimezoneMode::Local => crate::model::local_time(chrono::Local, bar.time),
@@ -200,10 +216,8 @@ impl Chart {
             .unwrap_or(&self.state.data().bars);
         let edges = || bars.first().into_iter().chain(bars.last());
         let utc_dates = self.feed_link.is_none()
-            && !self
-                .timeframe
-                .is_some_and(crate::model::Timeframe::is_trade_based)
-            && bar_seconds() >= 86_400
+            && calendar
+            && daily
             && edges().any(|bar| wall(bar) < bar.time.naive_utc())
             && !edges().all(|bar| wall(bar).time() == chrono::NaiveTime::MIN);
         if utc_dates {
@@ -543,6 +557,56 @@ mod tests {
                 chart.current_bar_countdown().as_deref(),
                 expected,
                 "{interval}"
+            );
+        }
+    }
+
+    /// The venue dates a feed's candles: its trading date, its live slot and the close of the
+    /// forming bar stay put while the chart's display zone changes.
+    #[cfg(feature = "timezones")]
+    #[test]
+    fn a_feed_dates_its_bars_in_the_venue_zone_not_the_display_zone() {
+        use crate::data::{Datafeed, HistoryPage, HistoryRequest, Reply};
+        use crate::model::{Bar, BarClock, Instrument, Level1Quote, Timeframe, TimezoneId};
+        struct Feed;
+        impl Datafeed for Feed {
+            fn history(&self, _: HistoryRequest, _: Reply<HistoryPage>) {}
+        }
+        let venue = TimezoneId::named("Asia/Tokyo").unwrap();
+        // Tokyo midnight of Monday the 11th: Sunday the 10th in UTC and in New York.
+        let open: chrono::DateTime<chrono::Utc> = "2024-03-10T15:00:00Z".parse().unwrap();
+        let tick: chrono::DateTime<chrono::Utc> = "2024-03-11T14:59:00Z".parse().unwrap();
+        let expected = BarClock::new(Timeframe::Day1).with_timezone(venue.clone());
+        for display in [
+            crate::scales::TimezoneMode::Utc,
+            crate::scales::TimezoneMode::Exchange(TimezoneId::named("America/New_York").unwrap()),
+            crate::scales::TimezoneMode::Local,
+        ] {
+            let mut chart = chart(&[100.0], &[110.0]);
+            chart.set_timeframe(Timeframe::Day1);
+            chart.chart_options.time_scale.timezone = display.clone();
+            chart.attach_feed(std::sync::Arc::new(Feed), 1);
+            chart.set_instrument(Some(Instrument::new("TEST").with_time_zone(venue.clone())));
+            chart.feed_link.as_mut().unwrap().clock = chart.bar_clock();
+            chart.set_data(
+                crate::widget::SeriesId::MAIN,
+                vec![Bar::new(open, 100.0, 110.0, 100.0, 110.0, 1.0)],
+            );
+            chart.set_quote(Some(Level1Quote {
+                symbol: "TEST".into(),
+                ts: tick,
+                bid: 109.0,
+                ask: 111.0,
+                bid_size: 1.0,
+                ask_size: 1.0,
+            }));
+            assert_eq!(chart.bar_clock(), expected, "{display:?}");
+            assert_eq!(chart.bar_clock().bar_open(tick), open, "{display:?}");
+            assert_eq!(chart.format_time(open), "Mar 11, 2024", "{display:?}");
+            assert_eq!(
+                chart.current_bar_countdown().as_deref(),
+                Some("01:00"),
+                "{display:?}"
             );
         }
     }

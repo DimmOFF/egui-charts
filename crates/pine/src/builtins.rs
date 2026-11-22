@@ -1652,10 +1652,12 @@ fn random_unit(seed: Option<u64>) -> f64 {
     (state >> 11) as f64 / (1u64 << 53) as f64
 }
 
+/// Every `color.*` name this engine reads.
+pub const COLOR_NAMES: &[&str] = &["new", "rgb", "r", "g", "b", "a", "t", "from_gradient"];
+
 /// Calls `color.*`; `None` for an unknown name.
 pub fn color(name: &str, args: &[Value]) -> Option<Value> {
-    const NAMES: &[&str] = &["new", "rgb", "r", "g", "b", "a", "t", "from_gradient"];
-    if !NAMES.contains(&name) {
+    if !COLOR_NAMES.contains(&name) {
         return None;
     }
     Some(color_known(name, args).unwrap_or(Value::Na))
@@ -1734,9 +1736,8 @@ fn color_known(name: &str, args: &[Value]) -> Option<Value> {
     })
 }
 
-/// Calls `str.*`; `None` for an unknown name.
-pub fn text(name: &str, args: &[Value]) -> Option<Value> {
-    const NAMES: &[&str] = &[
+/// Every `str.*` name this engine reads.
+pub const TEXT_NAMES: &[&str] = &[
         "tostring",
         "format_number",
         "format",
@@ -1755,8 +1756,11 @@ pub fn text(name: &str, args: &[Value]) -> Option<Value> {
         "trim",
         "repeat",
         "replace",
-    ];
-    if !NAMES.contains(&name) {
+];
+
+/// Calls `str.*`; `None` for an unknown name.
+pub fn text(name: &str, args: &[Value]) -> Option<Value> {
+    if !TEXT_NAMES.contains(&name) {
         return None;
     }
     Some(text_known(name, args).unwrap_or(Value::Na))
@@ -2082,9 +2086,8 @@ pub fn display(value: &Value) -> String {
     }
 }
 
-/// Calls `array.*`; `None` for a name this subset does not run.
-pub fn array(name: &str, args: &[Value]) -> Option<Value> {
-    const NAMES: &[&str] = &[
+/// Every `array.*` name this engine reads.
+pub const ARRAY_NAMES: &[&str] = &[
         "new",
         "new_int",
         "new_float",
@@ -2135,8 +2138,11 @@ pub fn array(name: &str, args: &[Value]) -> Option<Value> {
         "binary_search",
         "binary_search_leftmost",
         "binary_search_rightmost",
-    ];
-    if !NAMES.contains(&name) {
+];
+
+/// Calls `array.*`; `None` for a name this subset does not run.
+pub fn array(name: &str, args: &[Value]) -> Option<Value> {
+    if !ARRAY_NAMES.contains(&name) {
         return None;
     }
     Some(array_known(name, args).unwrap_or(Value::Na))
@@ -2485,9 +2491,8 @@ fn new_array(values: Vec<Value>) -> Value {
     Value::array_of(values)
 }
 
-/// Calls `matrix.*`; `None` for a name this subset does not run.
-pub fn matrix(name: &str, args: &[Value]) -> Option<Value> {
-    const NAMES: &[&str] = &[
+/// Every `matrix.*` name this engine reads.
+pub const MATRIX_NAMES: &[&str] = &[
         "new",
         "get",
         "set",
@@ -2537,8 +2542,11 @@ pub fn matrix(name: &str, args: &[Value]) -> Option<Value> {
         "is_binary",
         "is_stochastic",
         "is_triangular",
-    ];
-    if !NAMES.contains(&name) {
+];
+
+/// Calls `matrix.*`; `None` for a name this subset does not run.
+pub fn matrix(name: &str, args: &[Value]) -> Option<Value> {
+    if !MATRIX_NAMES.contains(&name) {
         return None;
     }
     Some(matrix_known(name, args).unwrap_or(Value::Na))
@@ -3122,12 +3130,14 @@ fn matrix_known(name: &str, args: &[Value]) -> Option<Value> {
     })
 }
 
+/// Every `map.*` name this engine reads.
+pub const MAP_NAMES: &[&str] = &[
+    "new", "put", "get", "contains", "remove", "size", "keys", "values", "clear", "copy",
+];
+
 /// Calls `map.*`; `None` for a name this subset does not run.
 pub fn map(name: &str, args: &[Value]) -> Option<Value> {
-    const NAMES: &[&str] = &[
-        "new", "put", "get", "contains", "remove", "size", "keys", "values", "clear", "copy",
-    ];
-    if !NAMES.contains(&name) {
+    if !MAP_NAMES.contains(&name) {
         return None;
     }
     let handle = || args.first().and_then(Value::map);

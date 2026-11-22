@@ -8,6 +8,7 @@
 //! The scripts are the store's: the panel reads them from [`ScriptStore`] and calls it for every
 //! save, rename and delete, so what the editor shows is what a restart finds.
 
+mod assist;
 mod syntax;
 
 use std::hash::{Hash, Hasher};
@@ -92,8 +93,18 @@ pub struct PineScripts {
     recent: Vec<String>,
     /// The "Open my script" dialog, while it is shown.
     dialog: Option<OpenDialog>,
-    /// Lines (1-based) the last compile reported a problem on; cleared by the next edit.
+    /// Lines (1-based) the live check reports a problem on.
     marks: Vec<usize>,
+    /// What the live check reports for the draft, with the lines its marks come from.
+    problems: Vec<assist::Problem>,
+    /// The find bar, open or closed, with the query it last held.
+    find: FindState,
+    /// The completion popup, while the caret is on a word it can complete.
+    completion: Option<Completion>,
+    /// The range and prefix an Escape dismissed, so the popup stays closed until the word changes.
+    completion_dismissed: Option<(Range<usize>, String)>,
+    /// The height of the code field in the last frame, for scrolling a find match into view.
+    code_view_height: f32,
     /// Where the minimap asked the code to scroll to.
     pending_scroll: Option<f32>,
     /// Whether the code field had the focus in the last frame.
@@ -129,6 +140,11 @@ impl Default for PineScripts {
             recent: Vec::new(),
             dialog: None,
             marks: Vec::new(),
+            problems: Vec::new(),
+            find: FindState::default(),
+            completion: None,
+            completion_dismissed: None,
+            code_view_height: 0.0,
             pending_scroll: None,
             code_focused: false,
             cursor_char: 0,
@@ -171,6 +187,28 @@ struct OpenDialog {
     confirm_delete: Option<usize>,
     /// Whether the search field has taken the focus yet.
     focused: bool,
+}
+
+/// The find bar above the code.
+#[derive(Default)]
+struct FindState {
+    open: bool,
+    query: String,
+    /// Whether the query matches case.
+    case: bool,
+    /// The match Enter and the arrows move through.
+    current: usize,
+    /// Whether the query field had the focus in the last frame.
+    focused: bool,
+    /// Whether the field still has to take the focus.
+    focus: bool,
+}
+
+/// The completion popup: the byte range the chosen label replaces and the labels it offers.
+struct Completion {
+    range: Range<usize>,
+    items: Vec<String>,
+    selected: usize,
 }
 
 /// What the top row offers besides the script menu.
@@ -235,6 +273,10 @@ struct Chrome {
     /// The caret line's band, sampled: `#182041`.
     line_hl: Color32,
     error_hl: Color32,
+    /// A find match, the one Enter is on, and the uses of the word under the caret.
+    find_hl: Color32,
+    find_current: Color32,
+    occurrence_hl: Color32,
     guide: Color32,
     muted: Color32,
     console_text: Color32,
@@ -250,6 +292,9 @@ impl Chrome {
                 gutter_active: Color32::from_rgb(0xdb, 0xdb, 0xdb),
                 line_hl: Color32::from_rgb(0x18, 0x20, 0x41),
                 error_hl: Color32::from_rgba_unmultiplied(0xf2, 0x36, 0x45, 36),
+                find_hl: Color32::from_rgba_unmultiplied(0xff, 0xeb, 0x3b, 40),
+                find_current: Color32::from_rgba_unmultiplied(0xff, 0xc8, 0x00, 130),
+                occurrence_hl: Color32::from_rgba_unmultiplied(0x74, 0x9b, 0xf3, 40),
                 guide: Color32::from_white_alpha(22),
                 muted: Color32::from_rgb(0x8f, 0x8f, 0x8f),
                 console_text: Color32::from_rgb(0xb8, 0xb8, 0xb8),
@@ -262,6 +307,9 @@ impl Chrome {
                 gutter_active: Color32::from_rgb(0x13, 0x17, 0x22),
                 line_hl: Color32::from_rgb(0xe8, 0xee, 0xff),
                 error_hl: Color32::from_rgba_unmultiplied(0xf2, 0x36, 0x45, 30),
+                find_hl: Color32::from_rgba_unmultiplied(0xff, 0xeb, 0x3b, 70),
+                find_current: Color32::from_rgba_unmultiplied(0xff, 0xb7, 0x00, 170),
+                occurrence_hl: Color32::from_rgba_unmultiplied(0x29, 0x62, 0xff, 40),
                 guide: Color32::from_black_alpha(22),
                 muted: Color32::from_rgb(0x78, 0x7b, 0x86),
                 console_text: Color32::from_rgb(0x43, 0x46, 0x51),
@@ -275,6 +323,8 @@ struct Shown {
     galley: Arc<egui::Galley>,
     pos: Pos2,
     cursor_char: Option<usize>,
+    /// Whether the caret has no selection, so a completion can replace its word.
+    selection_empty: bool,
     focused: bool,
     scroll_y: f32,
     view_height: f32,
@@ -352,7 +402,7 @@ impl PineScripts {
             .map(|script| script.source.clone())
             .unwrap_or_default();
         let editing = (!scripts.is_empty()).then_some(0);
-        Self {
+        let mut pine = Self {
             store,
             state_path,
             scripts,
@@ -361,7 +411,9 @@ impl PineScripts {
             pinned: state.pinned,
             recent: state.recent,
             ..Self::default()
-        }
+        };
+        pine.refresh_problems();
+        pine
     }
 
     /// The built-in studies plus one entry per saved script, under My scripts.
@@ -534,6 +586,16 @@ impl PineScripts {
         let mut changed = false;
         let mut action = None;
         self.script_row(ui, on_chart, &mut action, &mut changed);
+        // Ctrl+F opens the find bar, or puts the caret back in its query, as in TradingView.
+        if (self.code_focused || self.find.open || ui.ui_contains_pointer())
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+        {
+            self.find.open = true;
+            self.find.focus = true;
+        }
+        if self.find.open {
+            self.find_bar(ui, &chrome);
+        }
         if self.code_focused {
             let (save, open) = ui.input_mut(|input| {
                 (
@@ -707,7 +769,10 @@ impl PineScripts {
             Some(MenuAction::New(kind)) => {
                 self.editing = None;
                 self.draft = kind.source().to_owned();
-                self.marks.clear();
+                self.find.current = 0;
+                self.completion = None;
+                self.completion_dismissed = None;
+                self.refresh_problems();
             }
             Some(MenuAction::Rename) => {
                 self.renaming = true;
@@ -742,6 +807,283 @@ impl PineScripts {
             None => {}
         }
         changed
+    }
+
+    /// The find bar above the code: query, case, counter, previous/next and close.
+    fn find_bar(&mut self, ui: &mut egui::Ui, chrome: &Chrome) {
+        let focused = self.find.focused;
+        let (escape, enter, shift_enter) = ui.input_mut(|input| {
+            let enter = if focused {
+                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            } else {
+                false
+            };
+            let shift_enter = if focused {
+                input.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter)
+            } else {
+                false
+            };
+            (
+                input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                enter,
+                shift_enter,
+            )
+        });
+        if escape {
+            self.close_find(ui.ctx());
+            return;
+        }
+        let mut query = None;
+        let mut step = 0i32;
+        let mut rescan = false;
+        let mut close = false;
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.find.query)
+                    .id(egui::Id::unique("pine-find"))
+                    .hint_text("Find")
+                    .desired_width(220.0),
+            );
+            if self.find.focus {
+                response.request_focus();
+                self.find.focus = false;
+            }
+            rescan |= response.changed();
+            if ui
+                .selectable_label(self.find.case, "Aa")
+                .on_hover_text("Match case")
+                .clicked()
+            {
+                self.find.case = !self.find.case;
+                rescan = true;
+                response.request_focus();
+            }
+            let matches = assist::find_matches(&self.draft, &self.find.query, self.find.case);
+            if self.find.current >= matches.len() {
+                self.find.current = matches.len().saturating_sub(1);
+            }
+            let counter = if matches.is_empty() {
+                "No results".to_owned()
+            } else {
+                format!("{} / {}", self.find.current + 1, matches.len())
+            };
+            ui.label(egui::RichText::new(counter).size(12.0).color(chrome.muted));
+            if IconButton::new(&icons::CHEVRON_UP)
+                .size(ButtonSize::SM)
+                .tooltip("Previous match")
+                .show(ui)
+                .clicked()
+            {
+                step = -1;
+                response.request_focus();
+            }
+            if IconButton::new(&icons::CHEVRON_DOWN)
+                .size(ButtonSize::SM)
+                .tooltip("Next match")
+                .show(ui)
+                .clicked()
+            {
+                step = 1;
+                response.request_focus();
+            }
+            close |= IconButton::new(&icons::CLOSE)
+                .size(ButtonSize::SM)
+                .tooltip("Close find")
+                .show(ui)
+                .clicked();
+            query = Some(response);
+        });
+        if close {
+            self.close_find(ui.ctx());
+            return;
+        }
+        let Some(response) = query else {
+            return;
+        };
+        if rescan {
+            self.find.current = 0;
+            self.scroll_to_match(ui, 0);
+        }
+        self.find.focused = response.has_focus();
+        // Enter moves to the next match only while the query has the focus; in the code it
+        // still starts a new line.
+        if focused && (enter || shift_enter) {
+            step = if shift_enter { -1 } else { 1 };
+            response.request_focus();
+        }
+        if step != 0 {
+            let count = assist::find_matches(&self.draft, &self.find.query, self.find.case).len();
+            if count > 0 {
+                self.find.current = (self.find.current as isize + step as isize)
+                    .rem_euclid(count as isize) as usize;
+                self.scroll_to_match(ui, self.find.current);
+            }
+        }
+    }
+
+    fn close_find(&mut self, ctx: &egui::Context) {
+        self.find.open = false;
+        self.find.focused = false;
+        self.completion = None;
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("pine-code-edit")));
+    }
+
+    /// Scrolls the current match into the middle of the code field.
+    fn scroll_to_match(&mut self, ui: &egui::Ui, index: usize) {
+        let Some(range) = assist::find_matches(&self.draft, &self.find.query, self.find.case)
+            .get(index)
+            .cloned()
+        else {
+            return;
+        };
+        let line = line_col(&self.draft, self.draft[..range.start].chars().count()).0 - 1;
+        let row_height = ui.text_style_height(&TextStyle::Monospace);
+        let view = if self.code_view_height > 0.0 {
+            self.code_view_height
+        } else {
+            400.0
+        };
+        self.pending_scroll = Some((line as f32 * row_height - view * 0.5).max(0.0));
+    }
+
+    /// Runs the parse check on the draft and turns its lines into the editor's error marks.
+    fn refresh_problems(&mut self) {
+        self.problems = assist::check(&self.draft);
+        self.marks.clear();
+        for problem in &self.problems {
+            if !self.marks.contains(&problem.line) {
+                self.marks.push(problem.line);
+            }
+        }
+    }
+
+    /// The ranges painted behind the code: the find matches, or the uses of the word at the caret
+    /// while the find bar is closed.
+    fn highlights(&self, chrome: &Chrome) -> Vec<(Range<usize>, Color32)> {
+        if self.find.open {
+            let matches = assist::find_matches(&self.draft, &self.find.query, self.find.case);
+            let current = self.find.current.min(matches.len().saturating_sub(1));
+            return matches
+                .into_iter()
+                .enumerate()
+                .map(|(at, range)| {
+                    let color = if at == current {
+                        chrome.find_current
+                    } else {
+                        chrome.find_hl
+                    };
+                    (range, color)
+                })
+                .collect();
+        }
+        let Some((_, word)) = assist::word_at(&self.draft, self.cursor_char) else {
+            return Vec::new();
+        };
+        // Keywords, types and numbers are not symbols whose uses TradingView marks.
+        if word.starts_with(|c: char| c.is_ascii_digit())
+            || syntax::KEYWORDS.contains(&word.as_str())
+            || syntax::TYPES.contains(&word.as_str())
+        {
+            return Vec::new();
+        }
+        let found = assist::occurrences(&self.draft, &word);
+        if found.len() < 2 {
+            return Vec::new();
+        }
+        found
+            .into_iter()
+            .map(|range| (range, chrome.occurrence_hl))
+            .collect()
+    }
+
+    /// Recomputes the completion popup for the caret, keeping the selection while it stays open.
+    fn update_completion(&mut self, enabled: bool, typed: bool) {
+        if !enabled || self.find.open {
+            self.completion = None;
+            return;
+        }
+        // The popup opens on a typed character, not merely because the caret sits on a word.
+        if !typed && self.completion.is_none() {
+            return;
+        }
+        let Some((range, items)) = assist::completions(&self.draft, self.cursor_char) else {
+            self.completion = None;
+            return;
+        };
+        let prefix = self.draft[range.start..byte_at(&self.draft, self.cursor_char)].to_owned();
+        if self
+            .completion_dismissed
+            .as_ref()
+            .is_some_and(|(dismissed, text)| *dismissed == range && *text == prefix)
+        {
+            self.completion = None;
+            return;
+        }
+        let selected = self
+            .completion
+            .as_ref()
+            .filter(|completion| completion.range == range && completion.items == items)
+            .map_or(0, |completion| {
+                completion.selected.min(items.len().saturating_sub(1))
+            });
+        self.completion = Some(Completion {
+            range,
+            items,
+            selected,
+        });
+    }
+
+    /// The completion popup, just under the caret.
+    fn completion_popup(&mut self, ui: &egui::Ui, shown: &Shown) {
+        let Some(completion) = &self.completion else {
+            return;
+        };
+        let caret = egui::text::CCursor::new(self.cursor_char.min(self.draft.chars().count()));
+        let at = shown.pos + shown.galley.pos_from_cursor(caret).left_bottom().to_vec2();
+        let mut clicked = None;
+        egui::Area::new(egui::Id::unique("pine-completion"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(at + vec2(0.0, 2.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(220.0);
+                    ui.set_max_width(320.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(240.0)
+                        .show(ui, |ui| {
+                            for (index, item) in completion.items.iter().enumerate() {
+                                let response =
+                                    ui.selectable_label(index == completion.selected, item);
+                                if response.clicked() {
+                                    clicked = Some(index);
+                                }
+                                if index == completion.selected {
+                                    response.scroll_to_me(Some(Align::Center));
+                                }
+                            }
+                        });
+                });
+            });
+        if let Some(index) = clicked {
+            self.insert_completion(ui.ctx(), index);
+        }
+    }
+
+    /// Replaces the word under the caret with the chosen completion.
+    fn insert_completion(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(completion) = self.completion.take() else {
+            return;
+        };
+        let Some(item) = completion.items.get(index) else {
+            return;
+        };
+        let id = egui::Id::unique("pine-code-edit");
+        let caret = self.draft[..completion.range.start].chars().count() + item.chars().count();
+        replace_range(ctx, id, &mut self.draft, completion.range, item);
+        // Keep the popup shut on the word just inserted until the next character typed.
+        self.completion_dismissed = assist::completion_context(&self.draft, caret);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        self.refresh_problems();
     }
 
     /// The code: gutter, current-line band, indent guides, highlighted text and the minimap.
@@ -784,6 +1126,7 @@ impl PineScripts {
             &syntax::LIGHT
         };
         let marks = self.marks.clone();
+        let highlights = self.highlights(chrome);
         let leading: Vec<usize> = self
             .draft
             .lines()
@@ -792,6 +1135,7 @@ impl PineScripts {
         let pending = self.pending_scroll.take();
 
         let mut shown: Option<Shown> = None;
+        let mut typed = false;
         ui.scope_builder(UiBuilder::new().max_rect(text_rect), |ui| {
             let mut area = egui::ScrollArea::both()
                 .id_salt("pine-code")
@@ -804,7 +1148,7 @@ impl PineScripts {
                 let background = ui.painter().add(egui::Shape::Noop);
                 let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, _wrap: f32| {
                     let spans = cached_spans(ui.ctx(), buffer.as_str());
-                    let job = pine_layout_job(ui, buffer.as_str(), &spans, palette);
+                    let job = pine_layout_job(ui, buffer.as_str(), &spans, palette, &highlights);
                     ui.fonts_mut(|fonts| fonts.layout_job(job))
                 };
                 let output = egui::TextEdit::multiline(&mut self.draft)
@@ -816,11 +1160,16 @@ impl PineScripts {
                     .layouter(&mut layouter)
                     .show(ui);
                 if output.response.changed() {
-                    self.marks.clear();
+                    typed = true;
+                    self.refresh_problems();
+                }
+                if output.response.clicked() {
+                    self.completion = None;
                 }
                 let galley = output.galley.clone();
                 let pos = output.galley_pos;
                 let cursor_char = output.cursor_range.map(|range| range.primary.index.into());
+                let selection_empty = output.cursor_range.is_none_or(|range| range.is_empty());
                 let cursor_line = cursor_char.map(|at| line_col(&self.draft, at).0 - 1);
 
                 let clip = ui.clip_rect();
@@ -858,13 +1207,20 @@ impl PineScripts {
                     }
                 }
                 ui.painter().set(background, egui::Shape::Vec(shapes));
-                (galley, pos, cursor_char, output.response.has_focus())
+                (
+                    galley,
+                    pos,
+                    cursor_char,
+                    selection_empty,
+                    output.response.has_focus(),
+                )
             });
-            let (galley, pos, cursor_char, focused) = out.inner;
+            let (galley, pos, cursor_char, selection_empty, focused) = out.inner;
             shown = Some(Shown {
                 galley,
                 pos,
                 cursor_char,
+                selection_empty,
                 focused,
                 scroll_y: out.state.clamped_offset().y,
                 view_height: out.inner_rect.height(),
@@ -875,9 +1231,11 @@ impl PineScripts {
             return;
         };
         self.code_focused = shown.focused;
+        self.code_view_height = shown.view_height;
         if let Some(at) = shown.cursor_char {
             self.cursor_char = at;
         }
+        self.update_completion(shown.focused && shown.selection_empty, typed);
 
         // The gutter stays put while the code scrolls sideways, so it is drawn on top.
         let gutter = Rect::from_min_max(rect.min, pos2(rect.left() + gutter_width, rect.bottom()));
@@ -929,6 +1287,7 @@ impl PineScripts {
                 row_height,
             );
         }
+        self.completion_popup(ui, &shown);
     }
 
     /// A scaled-down picture of the whole script; a click or a drag scrolls the code.
@@ -1021,6 +1380,46 @@ impl PineScripts {
 
     /// Tab indents by spaces and Enter keeps the indent, which the field would not do itself.
     fn edit_keys(&mut self, ctx: &egui::Context, id: egui::Id) {
+        if self.completion.is_some() {
+            let (up, down, enter, tab, escape) = ctx.input_mut(|input| {
+                (
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                )
+            });
+            if escape {
+                if let Some(completion) = self.completion.take() {
+                    let prefix = self
+                        .draft
+                        .get(completion.range.start..byte_at(&self.draft, self.cursor_char))
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.completion_dismissed = Some((completion.range, prefix));
+                }
+                return;
+            }
+            if up || down {
+                if let Some(completion) = &mut self.completion {
+                    let count = completion.items.len();
+                    if count > 0 {
+                        let step = if down { 1 } else { count - 1 };
+                        completion.selected = (completion.selected + step) % count;
+                    }
+                }
+                return;
+            }
+            if enter || tab {
+                let index = self
+                    .completion
+                    .as_ref()
+                    .map_or(0, |completion| completion.selected);
+                self.insert_completion(ctx, index);
+                return;
+            }
+        }
         let (tab, enter) = ctx.input_mut(|input| {
             (
                 input.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
@@ -1113,6 +1512,25 @@ impl PineScripts {
                     .on_hover_text("Pine console");
                 if toggle.clicked() {
                     self.console_open = !self.console_open;
+                }
+                if self.problems.is_empty() {
+                    ui.label(text("No problems".to_owned()));
+                } else {
+                    let count = self.problems.len();
+                    let label = format!("{count} problem{}", if count == 1 { "" } else { "s" });
+                    let details = self
+                        .problems
+                        .iter()
+                        .take(8)
+                        .map(|problem| format!("line {}: {}", problem.line, problem.message))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ui.label(
+                        egui::RichText::new(label)
+                            .size(12.0)
+                            .color(ui.visuals().error_fg_color),
+                    )
+                    .on_hover_text(details);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(text(pine));
@@ -1282,7 +1700,10 @@ impl PineScripts {
         let name = script.name.clone();
         self.draft = script.source.clone();
         self.editing = Some(at);
-        self.marks.clear();
+        self.find.current = 0;
+        self.completion = None;
+        self.completion_dismissed = None;
+        self.refresh_problems();
         self.log(Level::Info, format!("\"{name}\" opened"));
         self.recent.retain(|recent| recent != &name);
         self.recent.insert(0, name);
@@ -1312,7 +1733,10 @@ impl PineScripts {
             _ => {}
         }
         self.recent.retain(|name| name != &script.name);
-        self.marks.clear();
+        self.find.current = 0;
+        self.completion = None;
+        self.completion_dismissed = None;
+        self.refresh_problems();
         self.log(Level::Info, format!("\"{}\" deleted", script.name));
         self.save_state();
         true
@@ -1345,7 +1769,10 @@ impl PineScripts {
         });
         self.editing = Some(self.scripts.len() - 1);
         self.draft = source;
-        self.marks.clear();
+        self.find.current = 0;
+        self.completion = None;
+        self.completion_dismissed = None;
+        self.refresh_problems();
         self.log(Level::Info, format!("\"{name}\" created"));
         true
     }
@@ -1358,7 +1785,12 @@ impl PineScripts {
             return false;
         }
         self.draft = script_with_title(&self.draft, &name);
-        self.current().is_some() && self.apply()
+        if self.current().is_some() {
+            self.apply()
+        } else {
+            self.refresh_problems();
+            false
+        }
     }
 
     /// Compiles the draft, stores it and hands the result to the chart.
@@ -1383,7 +1815,7 @@ impl PineScripts {
 
     /// Compiles the draft, stores it and reports what it could not run.
     fn apply(&mut self) -> bool {
-        self.marks.clear();
+        self.refresh_problems();
         let study = match PineStudy::new(&self.draft) {
             Ok(study) => study,
             Err(error) => {
@@ -1454,7 +1886,6 @@ impl PineScripts {
         }
         let mut reported = false;
         for note in study.diagnostics() {
-            self.marks.push(note.line);
             self.log(Level::Warn, format!("line {}: {}", note.line, note.message));
             reported = true;
         }
@@ -1667,30 +2098,64 @@ fn cached_spans(ctx: &egui::Context, text: &str) -> Arc<Vec<(Range<usize>, Token
     spans
 }
 
-/// The highlighted layout of `text`, in TradingView's colours; it never wraps.
+/// The highlighted layout of `text`, in TradingView's colours, with `highlights` painted behind
+/// the matching pieces; it never wraps.
 fn pine_layout_job(
     ui: &egui::Ui,
     text: &str,
     spans: &[(Range<usize>, Token)],
     palette: &Palette,
+    highlights: &[(Range<usize>, Color32)],
 ) -> egui::text::LayoutJob {
     let font = TextStyle::Monospace.resolve(ui.style());
     let mut job = egui::text::LayoutJob::default();
-    let format = |color: [u8; 3]| egui::TextFormat {
+    let format = |color: [u8; 3], background: Color32| egui::TextFormat {
         font_id: font.clone(),
         color: rgba(color, 255),
+        background,
         ..Default::default()
     };
-    let mut at = 0;
-    for (range, token) in spans {
-        if at < range.start {
-            job.append(&text[at..range.start], 0.0, format(palette.plain));
-        }
-        job.append(&text[range.clone()], 0.0, format(palette.of(*token)));
-        at = range.end;
+    // Every token and highlight boundary is a place where the colour or the background changes.
+    let mut cuts = Vec::with_capacity(spans.len() * 2 + highlights.len() * 2 + 2);
+    cuts.push(0);
+    cuts.push(text.len());
+    for (range, _) in spans {
+        cuts.push(range.start.min(text.len()));
+        cuts.push(range.end.min(text.len()));
     }
-    if at < text.len() {
-        job.append(&text[at..], 0.0, format(palette.plain));
+    for (range, _) in highlights {
+        cuts.push(range.start.min(text.len()));
+        cuts.push(range.end.min(text.len()));
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut span_at = 0;
+    let mut highlight_at = 0;
+    for pair in cuts.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end {
+            continue;
+        }
+        while span_at < spans.len() && spans[span_at].0.end <= start {
+            span_at += 1;
+        }
+        let color = spans
+            .get(span_at)
+            .filter(|(range, _)| range.start <= start && end <= range.end)
+            .map_or(palette.plain, |(_, token)| palette.of(*token));
+        while highlight_at < highlights.len() && highlights[highlight_at].0.end <= start {
+            highlight_at += 1;
+        }
+        let mut background = Color32::TRANSPARENT;
+        let mut at = highlight_at;
+        while at < highlights.len() && highlights[at].0.start < end {
+            let (range, color) = &highlights[at];
+            if range.start <= start && end <= range.end {
+                background = *color;
+            }
+            at += 1;
+        }
+        job.append(&text[start..end], 0.0, format(color, background));
     }
     job
 }
@@ -1757,6 +2222,24 @@ fn insert_text(ctx: &egui::Context, id: egui::Id, text: &mut String, insert: &st
         insert,
     );
     let caret = egui::text::CCursor::new(start.index + insert.chars().count());
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(caret)));
+    state.store(ctx, id);
+}
+
+/// Replaces the byte range `range` of `text` with `insert` and puts the caret after it.
+fn replace_range(
+    ctx: &egui::Context,
+    id: egui::Id,
+    text: &mut String,
+    range: Range<usize>,
+    insert: &str,
+) {
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    text.replace_range(range.clone(), insert);
+    let caret =
+        egui::text::CCursor::new(text[..range.start].chars().count() + insert.chars().count());
     state
         .cursor
         .set_char_range(Some(egui::text::CCursorRange::one(caret)));
@@ -1954,6 +2437,30 @@ mod tests {
             pine.chart_action(Some(SeriesId(7))),
             Some(ChartAction::Update)
         );
+    }
+
+    /// The live check puts the parser's line among the error marks.
+    #[test]
+    fn the_live_check_marks_the_line_the_parser_reports() {
+        let mut pine = editor(&[("T", "indicator(\"T\")\nplot(close)\n")]);
+        assert!(pine.problems.is_empty());
+        pine.draft = "indicator(\"T\")\nplot(close\n".to_owned();
+        pine.refresh_problems();
+        assert!(!pine.problems.is_empty());
+        assert!(pine.marks.contains(&pine.problems[0].line));
+    }
+
+    /// The word at the caret highlights its other uses until the find bar takes over.
+    #[test]
+    fn the_uses_of_the_word_at_the_caret_are_highlighted_until_find_opens() {
+        let source = "indicator(\"T\")\nvalue = close + close\nplot(value)";
+        let mut pine = editor(&[("T", source)]);
+        pine.cursor_char = source.find("close").expect("the source holds the word");
+        let chrome = Chrome::new(true);
+        assert_eq!(pine.highlights(&chrome).len(), 2);
+        pine.find.open = true;
+        pine.find.query = "close".to_owned();
+        assert_eq!(pine.highlights(&chrome).len(), 2);
     }
 
     /// A script added from the study list runs on a thread of its own, not in the frame that

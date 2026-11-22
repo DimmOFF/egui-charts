@@ -95,19 +95,19 @@ pub const LIGHT: Palette = Palette {
     fn_decl: [0x18, 0x48, 0xcc],
 };
 
-const KEYWORDS: &[&str] = &[
+pub(super) const KEYWORDS: &[&str] = &[
     "and", "as", "break", "by", "continue", "else", "enum", "export", "for", "if", "import", "in",
     "method", "not", "or", "return", "switch", "to", "type", "var", "varip", "while",
 ];
 
 /// Names that are types when written alone and namespaces or calls when followed by `.` or `(`.
-const TYPES: &[&str] = &[
+pub(super) const TYPES: &[&str] = &[
     "int", "float", "bool", "string", "color", "line", "label", "box", "table", "array", "matrix",
     "map", "linefill", "polyline", "series", "simple", "const",
 ];
 
 /// Built-in namespaces; `ns.member` colours as one piece.
-const NAMESPACES: &[&str] = &[
+pub(super) const NAMESPACES: &[&str] = &[
     "adjustment",
     "array",
     "backadjustment",
@@ -157,7 +157,7 @@ const NAMESPACES: &[&str] = &[
 ];
 
 /// Built-in functions that need no namespace.
-const BUILTIN_FNS: &[&str] = &[
+pub(super) const BUILTIN_FNS: &[&str] = &[
     "alert",
     "alertcondition",
     "barcolor",
@@ -181,7 +181,7 @@ const BUILTIN_FNS: &[&str] = &[
 ];
 
 /// Built-in variables that need no namespace. Several are also functions: `time(tf)`.
-const BUILTIN_VARS: &[&str] = &[
+pub(super) const BUILTIN_VARS: &[&str] = &[
     "bar_index",
     "close",
     "dayofmonth",

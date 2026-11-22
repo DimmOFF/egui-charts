@@ -1209,6 +1209,21 @@ impl<'a> Evaluator<'a> {
             .is_none_or(|next| next.time.date_naive() != bar.time.date_naive())
     }
 
+    /// Whether this is the last bar and its interval is still open, as a live feed leaves it.
+    /// Every run covers the same bars whether they are history or live, so the clock decides:
+    /// a countdown reads `timenow` only on the bar that has not closed yet.
+    fn is_realtime_bar(&self) -> bool {
+        if self.bar + 1 != self.bars.len() {
+            return false;
+        }
+        let Some(bar) = self.bars.get(self.bar) else {
+            return false;
+        };
+        let bucket = Bucket::chart(self.context.timeframe);
+        let key = bucket.key(bar.time.timestamp_millis());
+        chrono::Utc::now().timestamp_millis() < bucket.close(key)
+    }
+
     fn member(&self, path: &str) -> Value {
         // An `enum` entry or a type's default: `Color.red` is a constant, not an object field.
         if let Some((namespace, name)) = path.split_once('.')
@@ -1229,7 +1244,7 @@ impl<'a> Evaluator<'a> {
                 return Value::Bool(self.bar + 1 == self.bars.len());
             }
             "barstate.isconfirmed" | "barstate.isnew" => return Value::Bool(true),
-            "barstate.isrealtime" => return Value::Bool(false),
+            "barstate.isrealtime" => return Value::Bool(self.is_realtime_bar()),
             "barstate.ishistory" => return Value::Bool(true),
             "syminfo.tickerid" | "syminfo.ticker" => {
                 return Value::Str(self.context.symbol.clone().into());
@@ -6082,6 +6097,21 @@ plot(barstate.islastconfirmedhistory ? 1 : 0)
                 .iter()
                 .all(|drawing| drawing.kind != DrawingKind::Label)
         );
+    }
+
+    /// The last bar is Pine's realtime bar while its interval is still open, and a historical one
+    /// once it has closed, so a countdown reads `timenow` only on the live bar.
+    #[test]
+    fn an_open_last_bar_is_realtime() {
+        let script = "//@version=6\nindicator(\"R\")\nplot(barstate.isrealtime ? 1 : 0)\n";
+        let bar = |time| Bar::new(time, 1.0, 2.0, 0.0, 1.0, 1.0);
+        let now = Utc::now().timestamp_millis();
+        let minute = now.div_euclid(60_000) * 60_000;
+        let at = |millis| chrono::DateTime::from_timestamp_millis(millis).unwrap();
+        let live = run_bars(script, vec![bar(at(minute))]);
+        assert_eq!(live.plots[0].values, [1.0], "the forming bar is realtime");
+        let closed = run_bars(script, vec![bar(at(minute - 120_000))]);
+        assert_eq!(closed.plots[0].values, [0.0], "a closed bar is history");
     }
 
     #[test]

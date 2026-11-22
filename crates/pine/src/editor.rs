@@ -278,6 +278,9 @@ struct Chrome {
     find_current: Color32,
     occurrence_hl: Color32,
     guide: Color32,
+    /// The minimap band over the part of the script the code field shows: light over dark code,
+    /// dark over light code, as in TradingView.
+    minimap_view: Color32,
     muted: Color32,
     console_text: Color32,
 }
@@ -296,6 +299,7 @@ impl Chrome {
                 find_current: Color32::from_rgba_unmultiplied(0xff, 0xc8, 0x00, 130),
                 occurrence_hl: Color32::from_rgba_unmultiplied(0x74, 0x9b, 0xf3, 40),
                 guide: Color32::from_white_alpha(22),
+                minimap_view: Color32::from_white_alpha(52),
                 muted: Color32::from_rgb(0x8f, 0x8f, 0x8f),
                 console_text: Color32::from_rgb(0xb8, 0xb8, 0xb8),
             }
@@ -311,6 +315,7 @@ impl Chrome {
                 find_current: Color32::from_rgba_unmultiplied(0xff, 0xb7, 0x00, 170),
                 occurrence_hl: Color32::from_rgba_unmultiplied(0x29, 0x62, 0xff, 40),
                 guide: Color32::from_black_alpha(22),
+                minimap_view: Color32::from_black_alpha(32),
                 muted: Color32::from_rgb(0x78, 0x7b, 0x86),
                 console_text: Color32::from_rgb(0x43, 0x46, 0x51),
             }
@@ -976,6 +981,18 @@ impl PineScripts {
                 })
                 .collect();
         }
+        self.occurrences()
+            .into_iter()
+            .map(|range| (range, chrome.occurrence_hl))
+            .collect()
+    }
+
+    /// The other uses of the word at the caret, while the find bar is closed: highlighted in the
+    /// code and marked on the minimap.
+    fn occurrences(&self) -> Vec<Range<usize>> {
+        if self.find.open {
+            return Vec::new();
+        }
         let Some((_, word)) = assist::word_at(&self.draft, self.cursor_char) else {
             return Vec::new();
         };
@@ -987,13 +1004,7 @@ impl PineScripts {
             return Vec::new();
         }
         let found = assist::occurrences(&self.draft, &word);
-        if found.len() < 2 {
-            return Vec::new();
-        }
-        found
-            .into_iter()
-            .map(|range| (range, chrome.occurrence_hl))
-            .collect()
+        if found.len() < 2 { Vec::new() } else { found }
     }
 
     /// Recomputes the completion popup for the caret, keeping the selection while it stays open.
@@ -1043,6 +1054,8 @@ impl PineScripts {
         let mut clicked = None;
         egui::Area::new(egui::Id::unique("pine-completion"))
             .order(egui::Order::Foreground)
+            // No fade: egui restarts it whenever the area misses a pass, and the text blinks.
+            .fade_in(false)
             .fixed_pos(at + vec2(0.0, 2.0))
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -1113,6 +1126,7 @@ impl PineScripts {
         let at = shown.pos + shown.galley.pos_from_cursor(caret).left_bottom().to_vec2();
         egui::Area::new(egui::Id::unique("pine-signature"))
             .order(egui::Order::Foreground)
+            .fade_in(false)
             .fixed_pos(at + vec2(0.0, 2.0))
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -1417,7 +1431,21 @@ impl PineScripts {
             vec2(rect.width() - 1.0, view_height / row_height * line_px),
         )
         .intersect(rect);
-        painter.rect_filled(view, 0.0, Color32::from_white_alpha(14));
+        painter.rect_filled(view, 0.0, chrome.minimap_view);
+
+        // A square on the right edge for every use of the word at the caret, as in TradingView.
+        for range in self.occurrences() {
+            let line = starts.partition_point(|start| *start <= range.start) - 1;
+            let y = top + line as f32 * line_px;
+            painter.rect_filled(
+                Rect::from_min_size(
+                    pos2(rect.right() - 7.0, y),
+                    vec2(5.0, (line_px * 1.5).max(4.0)),
+                ),
+                0.0,
+                chrome.gutter,
+            );
+        }
 
         let response = ui.interact(rect, egui::Id::unique("pine-minimap"), Sense::click_and_drag());
         if response.clicked() || response.dragged() {
@@ -2502,6 +2530,22 @@ mod tests {
         assert!(pine.marks.contains(&pine.problems[0].line));
     }
 
+    /// The minimap band over the visible part of the script must read as a band in both themes,
+    /// not vanish into the code colour as white-on-white did.
+    #[test]
+    fn the_minimap_band_stands_out_in_both_themes() {
+        for dark in [true, false] {
+            let chrome = Chrome::new(dark);
+            let bg = chrome.code_bg;
+            let band = chrome.minimap_view;
+            // `Color32` is premultiplied, so a channel already carries its own alpha.
+            let alpha = band.a() as i32;
+            let blended = band.r() as i32 + bg.r() as i32 * (255 - alpha) / 255;
+            let diff = (blended - bg.r() as i32).abs();
+            assert!(diff >= 24, "dark={dark}: the band differs by {diff}");
+        }
+    }
+
     /// The word at the caret highlights its other uses until the find bar takes over.
     #[test]
     fn the_uses_of_the_word_at_the_caret_are_highlighted_until_find_opens() {
@@ -2513,6 +2557,21 @@ mod tests {
         pine.find.open = true;
         pine.find.query = "close".to_owned();
         assert_eq!(pine.highlights(&chrome).len(), 2);
+    }
+
+    /// The minimap marks every use of the word at the caret; a lone use, a keyword and an open
+    /// find bar mark nothing.
+    #[test]
+    fn the_minimap_marks_every_use_of_the_word_at_the_caret() {
+        let source = "indicator(\"T\")\nvalue = close + close\nplot(value)\nplot(value)";
+        let mut pine = editor(&[("T", source)]);
+        pine.cursor_char = source.find("close").expect("the source holds the word");
+        assert_eq!(pine.occurrences().len(), 2);
+        pine.cursor_char = source.find("indicator").expect("the source holds the call");
+        assert!(pine.occurrences().is_empty(), "a single use is not marked");
+        pine.cursor_char = source.find("close").expect("the source holds the word");
+        pine.find.open = true;
+        assert!(pine.occurrences().is_empty(), "find owns the highlights");
     }
 
     /// A script added from the study list runs on a thread of its own, not in the frame that

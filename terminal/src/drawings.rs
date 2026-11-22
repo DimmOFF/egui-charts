@@ -1504,9 +1504,10 @@ mod tests {
             let info = terminal.build_data_window();
             let bars = terminal.chart().state().shown();
             assert_eq!(info.close, bars[index].close, "{kind:?}");
+            // The window shows the venue's trading date, as the chart's own labels do.
             assert_eq!(
                 info.timestamp,
-                bars[index].time.format("%b %-d, %Y").to_string(),
+                terminal.chart().format_time(bars[index].time),
                 "{kind:?}"
             );
             assert_eq!(info.prev_close, bars[index - 1].close, "{kind:?}");

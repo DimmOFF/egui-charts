@@ -9,6 +9,7 @@ use egui_charts::config::{KeyboardAction, TimezoneMode};
 use egui_charts::localization as l10n;
 use egui_charts::model::{Bar, BoxSizeMethod, ChartType, Session, Timeframe, TimezoneId};
 use egui_charts::services::UserSettings;
+use egui_charts::theme::ThemeExt;
 use egui_charts::ui::Control;
 use egui_charts::ui::floating_replay_control::ReplayControlAction;
 use egui_charts::ui::timeframe_toolbar::{
@@ -16,7 +17,9 @@ use egui_charts::ui::timeframe_toolbar::{
 };
 use egui_charts::ui::top_toolbar::{ChartTypePreferences, TimeframePreferences, TopToolbarAction};
 use egui_charts::ui_kit::dialog::DialogFooter;
+use egui_charts::ui_kit::filter::FilterWidget;
 use egui_charts::ui_kit::modal::Modal;
+use egui_charts::ui_kit::section::Section;
 use egui_charts::widget::{SeriesId, ShortcutRequest, VisibleTimeRange};
 
 use super::time_zones::ZONES;
@@ -25,7 +28,7 @@ use super::time_zones::ZONES;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ZoneView {
     Id,
-    Location,
+    Utc,
 }
 
 pub(super) struct State {
@@ -37,6 +40,12 @@ pub(super) struct State {
     focus_entry: bool,
     /// The names the time zone menu shows.
     zone_view: ZoneView,
+    /// The text the time zone menu filters its rows by.
+    zone_filter: FilterWidget,
+    /// The starred zone ids of the time zone menu's Id tab.
+    zone_id_favorites: Vec<String>,
+    /// The starred zone ids of the time zone menu's UTC tab.
+    zone_utc_favorites: Vec<String>,
 }
 
 impl Default for State {
@@ -49,6 +58,9 @@ impl Default for State {
             entry: None,
             focus_entry: false,
             zone_view: ZoneView::Id,
+            zone_filter: FilterWidget::new(),
+            zone_id_favorites: Vec::new(),
+            zone_utc_favorites: Vec::new(),
         }
     }
 }
@@ -116,6 +128,7 @@ impl Terminal {
                 TimeframeToolbarAction::OpenDatePicker => self.time.picker.open(),
                 TimeframeToolbarAction::OpenTimezoneMenu => {
                     self.time.bar.state.timezone_menu_open = true;
+                    self.time.zone_filter.clear();
                 }
                 TimeframeToolbarAction::OpenSessionMenu => {
                     self.time.bar.state.session_menu_open = true;
@@ -154,6 +167,8 @@ impl Terminal {
                 settings.custom_intervals = preferences.custom_timeframes;
                 settings.hidden_intervals = preferences.hidden_timeframes;
                 settings.chart_type_favorites = chart_types.preferences().favorites;
+                settings.timezone_id_favorites = self.time.zone_id_favorites.clone();
+                settings.timezone_utc_favorites = self.time.zone_utc_favorites.clone();
             }
             Direction::Load => {
                 let mut intervals = TimeframePreferences::default();
@@ -164,6 +179,8 @@ impl Terminal {
                 let mut types = ChartTypePreferences::default();
                 types.favorites = settings.chart_type_favorites.clone();
                 chart_types.set_preferences(types);
+                self.time.zone_id_favorites = settings.timezone_id_favorites.clone();
+                self.time.zone_utc_favorites = settings.timezone_utc_favorites.clone();
             }
         }
     }
@@ -408,44 +425,125 @@ impl Terminal {
         let current = zone_name(self.chart());
         let mut open = true;
         let mut choice = None;
+        let mut starred = None;
         Modal::new("timezone", "Chart timezone")
             .width(420.0)
             .show(ctx, &mut open, |ui| {
+                let state = &mut self.time;
+                state.zone_filter.show(ui);
                 ui.horizontal(|ui| {
-                    for (view, label) in [
-                        (ZoneView::Id, "ID"),
-                        (ZoneView::Location, "Location (UTC offset)"),
-                    ] {
+                    for (view, label) in [(ZoneView::Id, "Id"), (ZoneView::Utc, "UTC")] {
                         if ui
-                            .selectable_label(self.time.zone_view == view, label)
+                            .selectable_label(state.zone_view == view, label)
                             .clicked()
                         {
-                            self.time.zone_view = view;
+                            state.zone_view = view;
                         }
                     }
                 });
+                let view = state.zone_view;
+                let query = state.zone_filter.query().to_lowercase();
+                let favorites = match view {
+                    ZoneView::Id => &state.zone_id_favorites,
+                    ZoneView::Utc => &state.zone_utc_favorites,
+                };
+                // The filter searches both names of a zone, whichever tab is on show.
+                let rows: Vec<_> = std::iter::once(("UTC", "UTC"))
+                    .chain(ZONES.iter().copied())
+                    .filter(|(id, location)| {
+                        query.is_empty()
+                            || id.to_lowercase().contains(&query)
+                            || location.to_lowercase().contains(&query)
+                    })
+                    .map(|(id, location)| {
+                        (
+                            id,
+                            match view {
+                                ZoneView::Id => id,
+                                ZoneView::Utc => location,
+                            },
+                        )
+                    })
+                    .collect();
+                let (favorites, rest): (Vec<_>, Vec<_>) = rows
+                    .into_iter()
+                    .partition(|(id, _)| favorites.iter().any(|favorite| favorite == id));
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .max_height(420.0)
                     .show(ui, |ui| {
-                        let rows = std::iter::once(("UTC", "UTC")).chain(ZONES.iter().copied());
-                        for (id, location) in rows {
-                            let label = match self.time.zone_view {
-                                ZoneView::Id => id,
-                                ZoneView::Location => location,
-                            };
-                            if ui.selectable_label(current == id, label).clicked() {
-                                choice = Some(id);
+                        Section::new("timezone_favorites", "Favorites").show(ui, |ui| {
+                            for (id, label) in &favorites {
+                                let (picked, star) = zone_row(ui, label, current == *id, true);
+                                choice = choice.or(picked.then_some(*id));
+                                starred = star.then_some(*id).or(starred);
                             }
-                        }
+                        });
+                        Section::new("timezone_all", "All").show(ui, |ui| {
+                            for (id, label) in &rest {
+                                let (picked, star) = zone_row(ui, label, current == *id, false);
+                                choice = choice.or(picked.then_some(*id));
+                                starred = star.then_some(*id).or(starred);
+                            }
+                        });
                     });
             });
+        if let Some(id) = starred {
+            let favorites = match self.time.zone_view {
+                ZoneView::Id => &mut self.time.zone_id_favorites,
+                ZoneView::Utc => &mut self.time.zone_utc_favorites,
+            };
+            match favorites.iter().position(|favorite| favorite == id) {
+                Some(at) => {
+                    favorites.remove(at);
+                }
+                None => favorites.push(id.to_owned()),
+            }
+        }
         if let Some(name) = choice {
             self.user_action(|terminal| terminal.set_zone(name));
             open = false;
         }
         self.time.bar.state.timezone_menu_open = open;
     }
+}
+
+/// A zone row: its name under the active tab, with a star at the right edge that toggles the
+/// zone in the tab's favorites. Returns whether the name was picked and whether the star was.
+fn zone_row(ui: &mut egui::Ui, label: &str, selected: bool, starred: bool) -> (bool, bool) {
+    let mut picked = false;
+    let mut toggled = false;
+    ui.horizontal(|ui| {
+        picked = ui.selectable_label(selected, label).clicked();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let theme = ui.active_theme();
+            let (icon, tint) = if starred {
+                // TradingView's gold star; darker on the light theme so that it stays legible.
+                let tint = if theme.dark {
+                    egui::Color32::from_rgb(245, 166, 35)
+                } else {
+                    egui::Color32::from_rgb(196, 124, 0)
+                };
+                (&egui_charts::icons::icons::STAR_FILLED, tint)
+            } else {
+                (&egui_charts::icons::icons::STAR_EMPTY, theme.ui.text_muted)
+            };
+            let tooltip = if starred {
+                format!("Remove {label} from favorites")
+            } else {
+                format!("Add {label} to favorites")
+            };
+            let (rect, response) =
+                ui.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), &tooltip)
+            });
+            icon.as_image_tinted(egui::Vec2::splat(16.0), tint)
+                .paint_at(ui, rect.shrink(4.0));
+            toggled = response.on_hover_text(&tooltip).clicked();
+        });
+    });
+    (picked, toggled)
 }
 
 /// Whether the chart's instrument has trading hours to switch between.
@@ -959,15 +1057,23 @@ mod tests {
             menu.text_at("Etc/GMT+12").is_some(),
             "the id view comes first"
         );
+        // Filtering by a location keeps its row on the id tab and hides the UTC row, so that
+        // the UTC tab is the only control left with that label.
+        let field = menu.text_at("Filter...").expect("the menu has a filter");
+        click(&mut terminal, SIZE, field);
+        frame(&mut terminal, SIZE, vec![Event::Text("hawaii".into())]);
+        let menu = frame(&mut terminal, SIZE, vec![]);
+        assert!(menu.text_at("Etc/GMT+12").is_none());
+        assert!(menu.text_at("Pacific/Honolulu").is_some());
         let toggle = menu
-            .text_at("Location (UTC offset)")
+            .text_at("UTC")
             .expect("the menu offers the location view");
         assert!(click(&mut terminal, SIZE, toggle).is_empty());
         let menu = frame(&mut terminal, SIZE, vec![]);
-        assert!(menu.text_at("Etc/GMT+12").is_none());
+        assert!(menu.text_at("Pacific/Honolulu").is_none());
         let row = menu
             .text_at("(GMT-10:00) Hawaii")
-            .expect("Hawaii is near the top");
+            .expect("the filter finds the location");
         assert!(click(&mut terminal, SIZE, row).is_empty());
         frame(&mut terminal, SIZE, vec![]);
 
@@ -975,5 +1081,73 @@ mod tests {
         for chart in &terminal.charts {
             assert_eq!(chart.chart_options().time_scale.timezone, zone);
         }
+    }
+
+    /// The time zone menu filters by either name, keeps a separate favorites list per tab and
+    /// stars a row into the active tab's favorites.
+    #[test]
+    fn time_zone_menu_filters_both_names_and_keeps_favorites_per_tab() {
+        let mut terminal = terminal("AAPL", Timeframe::Min1);
+        assert!(
+            terminal
+                .run(Action::BottomBar(TimeframeToolbarAction::OpenTimezoneMenu))
+                .is_none()
+        );
+        frame(&mut terminal, SIZE, vec![]);
+        let menu = frame(&mut terminal, SIZE, vec![]);
+        let field = menu.text_at("Filter...").expect("the menu has a filter");
+        click(&mut terminal, SIZE, field);
+        frame(&mut terminal, SIZE, vec![Event::Text("hawaii".into())]);
+        let menu = frame(&mut terminal, SIZE, vec![]);
+        assert!(menu.text_at("Pacific/Honolulu").is_some());
+        assert!(menu.text_at("Etc/GMT+12").is_none());
+
+        let star = menu
+            .text_at("Add Pacific/Honolulu to favorites")
+            .expect("the row has a star");
+        assert!(click(&mut terminal, SIZE, star).is_empty());
+        assert_eq!(terminal.time.zone_id_favorites, ["Pacific/Honolulu"]);
+        assert!(terminal.time.zone_utc_favorites.is_empty());
+
+        let menu = frame(&mut terminal, SIZE, vec![]);
+        assert!(
+            menu.text_at("Remove Pacific/Honolulu from favorites")
+                .is_some()
+        );
+        let utc = menu.text_at("UTC").expect("the menu has a UTC tab");
+        assert!(click(&mut terminal, SIZE, utc).is_empty());
+        let menu = frame(&mut terminal, SIZE, vec![]);
+        assert!(menu.text_at("(GMT-10:00) Hawaii").is_some());
+        assert!(menu.text_at("Pacific/Honolulu").is_none());
+        let star = menu
+            .text_at("Add (GMT-10:00) Hawaii to favorites")
+            .expect("the UTC tab has its own favorites");
+        assert!(click(&mut terminal, SIZE, star).is_empty());
+        assert_eq!(terminal.time.zone_id_favorites, ["Pacific/Honolulu"]);
+        assert_eq!(terminal.time.zone_utc_favorites, ["Pacific/Honolulu"]);
+    }
+
+    /// The starred zones of both tabs are saved with the settings and restored on the next start.
+    #[test]
+    fn time_zone_favorites_survive_a_restart() {
+        let storage = Arc::new(MemoryStorage::default());
+        let start = || {
+            let mut terminal = Terminal::new(Arc::new(TestFeed))
+                .with_symbol("AAPL")
+                .with_storage(storage.clone());
+            frame(&mut terminal, SIZE, vec![]);
+            terminal
+        };
+        let mut first = start();
+        first.time.zone_id_favorites = vec!["Pacific/Honolulu".into()];
+        first.time.zone_utc_favorites = vec!["UTC".into()];
+        assert!(!first.flush_storage(), "the tab is written next");
+        frame(&mut first, SIZE, vec![]);
+        assert!(first.flush_storage());
+        drop(first);
+
+        let restored = start();
+        assert_eq!(restored.time.zone_id_favorites, ["Pacific/Honolulu"]);
+        assert_eq!(restored.time.zone_utc_favorites, ["UTC"]);
     }
 }

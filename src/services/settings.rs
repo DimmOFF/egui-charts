@@ -93,6 +93,10 @@ pub struct UserSettings {
     pub tab_title_hidden: Vec<TabTitlePart>,
     /// Factory names of the starred studies of the indicator dialog, in order.
     pub indicator_favorites: Vec<String>,
+    /// The chart time zone ids starred in the menu's Id tab, in order.
+    pub timezone_id_favorites: Vec<String>,
+    /// The chart time zone ids starred in the menu's UTC tab, in order.
+    pub timezone_utc_favorites: Vec<String>,
     /// The intervals starred in the interval menu, in order. An interval this release does not
     /// know is left out when reading.
     #[serde(deserialize_with = "known_items")]
@@ -151,6 +155,8 @@ impl Default for UserSettings {
             tab_title: default_tab_title(),
             tab_title_hidden: Vec::new(),
             indicator_favorites: Vec::new(),
+            timezone_id_favorites: Vec::new(),
+            timezone_utc_favorites: Vec::new(),
             interval_favorites: Vec::new(),
             custom_intervals: Vec::new(),
             hidden_intervals: Vec::new(),

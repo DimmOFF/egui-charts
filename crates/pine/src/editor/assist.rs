@@ -214,6 +214,90 @@ pub fn completions(text: &str, char_index: usize) -> Option<(Range<usize>, Vec<S
     Some((range, items))
 }
 
+/// Whether a bare name is a function, so a completion inserts its call parentheses.
+pub fn is_call(name: &str) -> bool {
+    syntax::BUILTIN_FNS.contains(&name)
+}
+
+/// The hint for a `ta.*` call the caret is inside: the function and the parameter it is on.
+pub struct Hint {
+    pub name: String,
+    pub params: &'static [&'static str],
+    /// The 0-based parameter the caret's argument fills.
+    pub active: usize,
+}
+
+/// The signature of the `ta.*` call around the caret, or `None` outside such a call. Only `ta.*`
+/// has parameter names in the engine, so no other call gets a hint that could be wrong.
+pub fn signature_hint(text: &str, char_index: usize) -> Option<Hint> {
+    if inside_comment_or_string(text, char_index) {
+        return None;
+    }
+    let caret = byte_at(text, char_index);
+    let skip = token_ranges(text, &[Token::Comment, Token::Str]);
+    let hidden = |at: usize| skip.iter().any(|range| range.start <= at && at < range.end);
+    // The nearest `(` the caret is inside, ignoring the parentheses of nested calls.
+    let mut depth = 0usize;
+    let mut open = None;
+    for (at, character) in text[..caret].char_indices().rev() {
+        if hidden(at) {
+            continue;
+        }
+        match character {
+            ')' => depth += 1,
+            '(' if depth == 0 => {
+                open = Some(at);
+                break;
+            }
+            '(' => depth -= 1,
+            _ => {}
+        }
+    }
+    let open = open?;
+    // The callee just before the parenthesis, possibly with whitespace between them.
+    let mut end = open;
+    while let Some((at, character)) = text[..end].char_indices().next_back() {
+        if character.is_whitespace() {
+            end = at;
+        } else {
+            break;
+        }
+    }
+    let mut start = end;
+    while let Some((at, character)) = text[..start].char_indices().next_back() {
+        if is_word(character) || character == '.' {
+            start = at;
+        } else {
+            break;
+        }
+    }
+    let name = text[start..end].strip_prefix("ta.")?;
+    let params = builtins::ta_parameters(name)?;
+    if params.is_empty() {
+        return None;
+    }
+    // The argument the caret is in: commas at the call's own depth, not a nested call's or an
+    // array literal's.
+    let mut active = 0usize;
+    let mut depth = 0usize;
+    for (at, character) in text[open + 1..caret].char_indices() {
+        if hidden(open + 1 + at) {
+            continue;
+        }
+        match character {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => active += 1,
+            _ => {}
+        }
+    }
+    Some(Hint {
+        name: format!("ta.{name}"),
+        params,
+        active: active.min(params.len() - 1),
+    })
+}
+
 /// The names offered with no namespace: the language, the engine's built-ins and the script's
 /// own identifiers.
 fn global_names() -> Vec<&'static str> {
@@ -667,5 +751,37 @@ mod tests {
         assert!(completions(source, 7).is_none());
         assert!(completions(source, 18).is_none());
         assert!(completions(source, source.len()).is_none());
+    }
+
+    #[test]
+    fn a_bare_function_is_a_call_but_a_variable_is_not() {
+        assert!(is_call("plot"));
+        assert!(!is_call("close"));
+        assert!(!is_call("ta.sma"));
+    }
+
+    #[test]
+    fn the_signature_hint_follows_the_argument_the_caret_is_in() {
+        let source = "x = ta.sma(close, 14)";
+        let hint = signature_hint(source, source.find("close").expect("an argument"))
+            .expect("inside the call");
+        assert_eq!(hint.name, "ta.sma");
+        assert_eq!(hint.params, ["source", "length"]);
+        assert_eq!(hint.active, 0);
+        let hint = signature_hint(source, source.find("14").expect("an argument"))
+            .expect("inside the call");
+        assert_eq!(hint.active, 1);
+        assert!(signature_hint(source, source.len()).is_none());
+        assert!(signature_hint("plot(close", 10).is_none());
+        assert!(signature_hint("ta.accdist(", 11).is_none());
+        // A nested call and a string holding a comma keep the argument count right.
+        let nested = "x = ta.sma(ta.sma(close, 3), 14)";
+        let hint = signature_hint(nested, nested.find("14").expect("an argument"))
+            .expect("inside the outer call");
+        assert_eq!(hint.active, 1);
+        let quoted = "x = ta.sma(\"a,b\", 14)";
+        let hint = signature_hint(quoted, quoted.find("14").expect("an argument"))
+            .expect("inside the call");
+        assert_eq!(hint.active, 1);
     }
 }

@@ -1078,12 +1078,62 @@ impl PineScripts {
             return;
         };
         let id = egui::Id::unique("pine-code-edit");
-        let caret = self.draft[..completion.range.start].chars().count() + item.chars().count();
-        replace_range(ctx, id, &mut self.draft, completion.range, item);
+        // A bare function is inserted as a call, with the caret between its parentheses.
+        let call = assist::is_call(item);
+        let insert = if call {
+            format!("{item}()")
+        } else {
+            item.clone()
+        };
+        let caret_in_insert = insert.chars().count() - usize::from(call);
+        let caret = self.draft[..completion.range.start].chars().count() + caret_in_insert;
+        replace_range(
+            ctx,
+            id,
+            &mut self.draft,
+            completion.range,
+            &insert,
+            caret_in_insert,
+        );
         // Keep the popup shut on the word just inserted until the next character typed.
         self.completion_dismissed = assist::completion_context(&self.draft, caret);
         ctx.memory_mut(|memory| memory.request_focus(id));
         self.refresh_problems();
+    }
+
+    /// The `ta.*` parameter hint under the caret, while the completion popup is closed.
+    fn signature_popup(&self, ui: &egui::Ui, shown: &Shown) {
+        if !shown.focused || self.find.open || self.completion.is_some() {
+            return;
+        }
+        let Some(hint) = assist::signature_hint(&self.draft, self.cursor_char) else {
+            return;
+        };
+        let caret = egui::text::CCursor::new(self.cursor_char.min(self.draft.chars().count()));
+        let at = shown.pos + shown.galley.pos_from_cursor(caret).left_bottom().to_vec2();
+        egui::Area::new(egui::Id::unique("pine-signature"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(at + vec2(0.0, 2.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.label(egui::RichText::new(format!("{}(", hint.name)).monospace());
+                        for (index, param) in hint.params.iter().enumerate() {
+                            if index > 0 {
+                                ui.label(egui::RichText::new(",").monospace());
+                            }
+                            let text = egui::RichText::new(*param).monospace();
+                            ui.label(if index == hint.active {
+                                text.strong()
+                            } else {
+                                text.weak()
+                            });
+                        }
+                        ui.label(egui::RichText::new(")").monospace());
+                    });
+                });
+            });
     }
 
     /// The code: gutter, current-line band, indent guides, highlighted text and the minimap.
@@ -1288,6 +1338,7 @@ impl PineScripts {
             );
         }
         self.completion_popup(ui, &shown);
+        self.signature_popup(ui, &shown);
     }
 
     /// A scaled-down picture of the whole script; a click or a drag scrolls the code.
@@ -2228,18 +2279,19 @@ fn insert_text(ctx: &egui::Context, id: egui::Id, text: &mut String, insert: &st
     state.store(ctx, id);
 }
 
-/// Replaces the byte range `range` of `text` with `insert` and puts the caret after it.
+/// Replaces the byte range `range` of `text` with `insert` and puts the caret `caret` characters
+/// after the start of the range, so a call's parentheses can hold it.
 fn replace_range(
     ctx: &egui::Context,
     id: egui::Id,
     text: &mut String,
     range: Range<usize>,
     insert: &str,
+    caret: usize,
 ) {
     let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     text.replace_range(range.clone(), insert);
-    let caret =
-        egui::text::CCursor::new(text[..range.start].chars().count() + insert.chars().count());
+    let caret = egui::text::CCursor::new(text[..range.start].chars().count() + caret);
     state
         .cursor
         .set_char_range(Some(egui::text::CCursorRange::one(caret)));

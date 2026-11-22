@@ -193,20 +193,49 @@ pub fn apply_to_egui(ctx: &egui::Context, theme: &Theme) {
         ],
     ));
 
-    // Script labels and tables carry arrows and geometric shapes (`⯅`, `▲`, `⬆`) that the text
-    // fonts lack, so a subset of Noto Sans Symbols 2 draws them after every other proportional
-    // font. It was cut from the Google Fonts release with
-    // `fonttools subset --unicodes=2190-21FF,25A0-25FF,2B00-2BFF,1F53C-1F53D --no-hinting`.
+    // Script labels, tables and the Pine editor carry arrows, geometric shapes and marks (`⯅`,
+    // `▲`, `✓`, `✗`, `★`, `⚠`) that the text fonts lack, so a subset of Noto Sans Symbols 2
+    // draws them after every other font, monospace included. It was cut from the Google Fonts
+    // release with `fonttools subset --unicodes=2100-214F,2190-21FF,2300-23FF,25A0-25FF,
+    // 2600-27BF,2900-297F,2B00-2BFF,1F53C-1F53D --no-hinting`.
     ctx.add_font(egui::FontInsert::new(
         "Noto Symbols",
         egui::FontData::from_static(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/assets/fonts/NotoSansSymbols2-Arrows.ttf"
+            "/assets/fonts/NotoSansSymbols2-Subset.ttf"
         ))),
-        vec![egui::InsertFontFamily {
-            family: egui::FontFamily::Proportional,
-            priority: egui::FontPriority::Lowest,
-        }],
+        vec![
+            egui::InsertFontFamily {
+                family: egui::FontFamily::Proportional,
+                priority: egui::FontPriority::Lowest,
+            },
+            egui::InsertFontFamily {
+                family: egui::FontFamily::Monospace,
+                priority: egui::FontPriority::Lowest,
+            },
+        ],
+    ));
+
+    // No bundled or system font has the currency signs the formatters print (`₿` in
+    // `CurrencyFormatter::btc()`), so a subset of Noto Sans draws them last in both families. It
+    // was cut from the Google Fonts release with
+    // `fonttools subset --unicodes=20A0-20CF --no-hinting`.
+    ctx.add_font(egui::FontInsert::new(
+        "Noto Currency",
+        egui::FontData::from_static(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/fonts/NotoSansCurrency-Subset.ttf"
+        ))),
+        vec![
+            egui::InsertFontFamily {
+                family: egui::FontFamily::Proportional,
+                priority: egui::FontPriority::Lowest,
+            },
+            egui::InsertFontFamily {
+                family: egui::FontFamily::Monospace,
+                priority: egui::FontPriority::Lowest,
+            },
+        ],
     ));
 
     // Store the theme so components resolve their colours from it while painting.
@@ -388,20 +417,22 @@ mod tests {
         }
     }
 
-    /// A Pine label or table cell may carry arrows and geometric shapes the text fonts lack; the
-    /// bundled symbols face must draw them instead of a tofu box.
+    /// A Pine label or table cell may carry arrows, shapes, marks and the bitcoin sign the text
+    /// fonts lack; the bundled fallbacks must draw them in code and prose alike.
     #[test]
     fn bundled_symbols_cover_the_arrows_scripts_use() {
         let ctx = egui::Context::default();
         apply_to_egui(&ctx, &Theme::dark());
         ctx.run_ui(Default::default(), |ui| {
-            let font = egui::FontId::proportional(14.0);
-            for symbol in ['⯅', '⯆', '▲', '▼', '⬆', '⬇'] {
-                assert!(
-                    ui.fonts_mut(|fonts| fonts.has_glyph(&font, symbol)),
-                    "U+{:04X} must have a glyph",
-                    symbol as u32
-                );
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                let font = egui::FontId::new(14.0, family.clone());
+                for symbol in ['⯅', '⯆', '▲', '▼', '⬆', '⬇', '✓', '✗', '★', '⚠', '₿'] {
+                    assert!(
+                        ui.fonts_mut(|fonts| fonts.has_glyph(&font, symbol)),
+                        "U+{:04X} must have a glyph in {family:?}",
+                        symbol as u32
+                    );
+                }
             }
         })
         .drop_without_applying_deltas();

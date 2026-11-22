@@ -111,7 +111,8 @@ pub struct PineStudy {
     /// The bars the drawn values belong to, so a run for other bars clears them and a run for
     /// these keeps the picture until it lands.
     stored: Option<Version>,
-    /// The last bar of that picture, which tells an added bar from bars replaced by others.
+    /// The last bar of that picture, whose open time tells an added bar from bars replaced by
+    /// others.
     stored_tail: Option<Bar>,
     /// Counts edits of the script and of its chart context, so a run from before one is dropped.
     generation: u64,
@@ -337,8 +338,9 @@ impl PineStudy {
     }
 
     /// Whether the drawn picture still belongs to `data`: the same script and first bar, with
-    /// no bars lost, and either the same count or the last drawn bar still the same one. A new
-    /// bar or a tick then keeps the picture until its run lands instead of blanking the chart.
+    /// no bars lost, and either the same count or a bar still opening at the drawn tail's time.
+    /// A new bar, a closing bar or a tick then keeps the picture until its run lands instead of
+    /// blanking the chart.
     fn keeps_picture(&self, version: Version, data: &[Bar]) -> bool {
         let (Some(stored), Some(tail)) = (self.stored, self.stored_tail.as_ref()) else {
             return false;
@@ -346,8 +348,13 @@ impl PineStudy {
         if stored.0 != version.0 || stored.2 != version.2 || stored.1 > version.1 {
             return false;
         }
-        // A tick updates the last drawn bar in place; an added bar leaves it as it was drawn.
-        stored.1 == version.1 || data.get(stored.1.saturating_sub(1)) == Some(tail)
+        // A tick updates the last drawn bar in place; an added bar leaves it at its index. Only
+        // its open time decides that: the closing bar takes its final values after the picture
+        // was drawn, and those move its prices, not the bars' positions.
+        stored.1 == version.1
+            || data
+                .get(stored.1.saturating_sub(1))
+                .is_some_and(|bar| bar.time == tail.time)
     }
 
     /// What the last run could not do, with source lines, for the editor.
@@ -1223,6 +1230,10 @@ mod tests {
         let tail = bars(&[1.0, 2.0, 3.0, 4.0]);
         study.calculate(&tail);
         let mut longer = bars(&[0.5; 1200]);
+        // Older bars page in before the held ones, so every drawn value moves to another index.
+        longer
+            .iter_mut()
+            .for_each(|bar| bar.time -= chrono::Duration::minutes(1200));
         longer.extend(tail.iter().cloned());
         study.update_data(&longer, 0, &[]);
         assert!(
@@ -1270,6 +1281,26 @@ mod tests {
         study.update_data(&ticked, 8, &[]);
         assert_eq!(study.values().len(), 9, "a tick must not blank the chart");
         assert_eq!(study.drawings().len(), 1);
+    }
+
+    /// The bar that just closed takes its final values after the picture was drawn, and then a
+    /// new bar arrives. Its open time is unchanged, so the values still line up: the picture
+    /// stays until the run for the new bar lands instead of blinking.
+    #[test]
+    fn a_closed_bar_moving_to_its_final_values_keeps_the_picture() {
+        let mut study =
+            PineStudy::new("//@version=6\nindicator(\"L\", overlay=true)\nplot(close)\n").unwrap();
+        study.set_context(Some(egui::Context::default()));
+        let drawn = bars(&[1.0; 8]);
+        study.calculate(&drawn);
+        assert_eq!(study.values().len(), 8);
+        let mut closed = bars(&[1.0; 9]);
+        closed[7].close = 1.5;
+        study.update_data(&closed, 8, &[]);
+        assert_eq!(study.values().len(), 8, "the lines blinked");
+        wait_for_run(&mut study);
+        study.update_data(&closed, 8, &[]);
+        assert_eq!(study.values().len(), 9);
     }
 
     /// Export and undo settle a running script, so their values belong to the bars they hold.

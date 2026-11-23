@@ -676,7 +676,8 @@ impl SettingsDialog {
             .input(|input| input.pointer.interact_pos())
             .unwrap_or(rect.min);
         let over_icon = icon_rect.is_some_and(|icon| icon.contains(pointer));
-        if let Some(icon_rect) = icon_rect {
+        // The delete appears under the pointer, as in TradingView, rather than on every row.
+        if let Some(icon_rect) = icon_rect.filter(|_| enabled && response.hovered()) {
             let tint = if over_icon && enabled {
                 theme.ui.text
             } else {
@@ -750,9 +751,9 @@ impl SettingsDialog {
                         .color(theme.ui.text_muted),
                 );
                 ui.add_space(theme.spacing.xs);
-                let width = ui.available_width();
                 let popup_id = ui.scope_id().with("template_names");
-                egui::Frame::new()
+                let mut arrow = None;
+                let field = egui::Frame::new()
                     .fill(theme.ui.panel_bg)
                     .stroke(egui::Stroke::new(
                         DESIGN_TOKENS.stroke.hairline,
@@ -762,39 +763,42 @@ impl SettingsDialog {
                     .inner_margin(egui::Margin::symmetric(8, 4))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let field = ui.add_sized(
+                            let edit = ui.add_sized(
                                 Vec2::new((ui.available_width() - 28.0).max(0.0), 24.0),
                                 egui::TextEdit::singleline(&mut name).frame(egui::Frame::NONE),
                             );
                             // TradingView puts the cursor in the name field as the dialog opens.
-                            field.request_focus();
-                            let arrow = if egui::Popup::is_id_open(ui.ctx(), popup_id) {
+                            edit.request_focus();
+                            let icon = if egui::Popup::is_id_open(ui.ctx(), popup_id) {
                                 &embedded_icons::CHEVRON_UP
                             } else {
                                 &embedded_icons::CHEVRON_DOWN
                             };
-                            let arrow = IconButton::new(arrow).size(ButtonSize::SM).show(ui);
-                            egui::Popup::menu(&arrow)
-                                .id(popup_id)
-                                .width(width)
-                                .show(|ui| {
-                                    egui::ScrollArea::vertical()
-                                        .max_height(
-                                            DESIGN_TOKENS
-                                                .sizing
-                                                .settings_dialog
-                                                .template_menu_max_height,
-                                        )
-                                        .show(ui, |ui| {
-                                            if let Some(picked) =
-                                                Self::template_name_rows(ui, &names)
-                                            {
-                                                name = picked;
-                                            }
-                                        });
-                                });
+                            arrow = Some(IconButton::new(icon).size(ButtonSize::SM).show(ui));
                         });
                     });
+                if let Some(arrow) = arrow {
+                    let rect = field.response.rect;
+                    // The list hangs under the whole field and its rows fill it, as in TradingView.
+                    egui::Popup::menu(&arrow)
+                        .anchor(rect)
+                        .id(popup_id)
+                        .width(rect.width())
+                        .show(|ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(
+                                    DESIGN_TOKENS
+                                        .sizing
+                                        .settings_dialog
+                                        .template_menu_max_height,
+                                )
+                                .show(ui, |ui| {
+                                    if let Some(picked) = Self::template_name_rows(ui, &names) {
+                                        name = picked;
+                                    }
+                                });
+                        });
+                }
                 if let Some(error) = &self.templates.error {
                     ui.colored_label(theme.ui.error, l10n::text(ui.ctx(), error));
                 }
@@ -1726,10 +1730,15 @@ mod tests {
                 (trash, name)
             };
             let (trash, name) = frame(vec![]);
-            let (trash, name) = (
-                trash.expect("the trash at the right"),
-                name.expect("the template name"),
+            assert!(
+                trash.is_none(),
+                "no delete until the row is under the pointer"
             );
+            let name = name.expect("the template name");
+            frame(vec![egui::Event::PointerMoved(name)]);
+            let trash = frame(vec![])
+                .0
+                .expect("the delete appears under the pointer");
             assert!(name.x < trash.x, "the delete sits right of the name");
             let pos = if delete { trash } else { name };
             frame(vec![egui::Event::PointerMoved(pos)]);

@@ -186,7 +186,7 @@ fn tab_title_job(
         color,
         ..Default::default()
     };
-    let mut push = |job: &mut egui::text::LayoutJob, part: &str, color| {
+    let push = |job: &mut egui::text::LayoutJob, part: &str, color| {
         if !job.sections.is_empty() {
             job.append(" ", 0.0, format(text));
         }

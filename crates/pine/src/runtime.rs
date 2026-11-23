@@ -1,4 +1,4 @@
-﻿//! Evaluates a parsed script bar by bar: series and `var` state, user functions, `if` values,
+//! Evaluates a parsed script bar by bar: series and `var` state, user functions, `if` values,
 //! `plot`/`fill`/`plotshape`, and the stateful builtins.
 
 use std::borrow::Cow;
@@ -301,6 +301,8 @@ pub struct Evaluator<'a> {
     reported: HashSet<(usize, String)>,
     depth: usize,
     bar: usize,
+    /// The time of day trading days start, which [`session_anchor`] reads from the bars.
+    day_anchor: i64,
     control: Control,
     steps: usize,
     out_of_budget: bool,
@@ -377,6 +379,7 @@ impl<'a> Evaluator<'a> {
             reported: HashSet::new(),
             depth: 0,
             bar: 0,
+            day_anchor: session_anchor(bars),
             control: Control::None,
             steps: 0,
             out_of_budget: false,
@@ -1187,16 +1190,18 @@ impl<'a> Evaluator<'a> {
             .unwrap_or(Value::Na)
     }
 
-    /// Whether this bar opens a new session. shortcut: a session is one calendar day in UTC, so
-    /// a venue that splits its day into several sessions reports their inner breaks as one.
+    /// Whether this bar opens a new session. shortcut: a session is one trading day, which
+    /// starts at the open the bars show, so a venue that splits its day into several sessions
+    /// reports their inner breaks as one.
     fn opens_session(&self) -> bool {
         let Some(bar) = self.bars.get(self.bar) else {
             return false;
         };
+        let at = |bar: &Bar| key_at(self.day_anchor, Bucket::Day, bar.time.timestamp_millis());
         self.bar
             .checked_sub(1)
-            .and_then(|at| self.bars.get(at))
-            .is_none_or(|before| before.time.date_naive() != bar.time.date_naive())
+            .and_then(|before| self.bars.get(before))
+            .is_none_or(|before| at(before) != at(bar))
     }
 
     /// Whether this bar closes its session, as [`Self::opens_session`] reads one.
@@ -1204,9 +1209,10 @@ impl<'a> Evaluator<'a> {
         let Some(bar) = self.bars.get(self.bar) else {
             return false;
         };
+        let at = |bar: &Bar| key_at(self.day_anchor, Bucket::Day, bar.time.timestamp_millis());
         self.bars
             .get(self.bar + 1)
-            .is_none_or(|next| next.time.date_naive() != bar.time.date_naive())
+            .is_none_or(|next| at(next) != at(bar))
     }
 
     /// Whether this is the last bar and its interval is still open, as a live feed leaves it.
@@ -1220,8 +1226,8 @@ impl<'a> Evaluator<'a> {
             return false;
         };
         let bucket = Bucket::chart(self.context.timeframe);
-        let key = bucket.key(bar.time.timestamp_millis());
-        chrono::Utc::now().timestamp_millis() < bucket.close(key)
+        let key = key_at(self.day_anchor, bucket, bar.time.timestamp_millis());
+        chrono::Utc::now().timestamp_millis() < close_at(self.day_anchor, bucket, key)
     }
 
     fn member(&self, path: &str) -> Value {
@@ -2174,7 +2180,8 @@ impl<'a> Evaluator<'a> {
                         .map_or(self.bar == 0, |(bucket, previous)| {
                             let now = self.bars[self.bar].time.timestamp_millis();
                             let before = self.bars[previous].time.timestamp_millis();
-                            bucket.key(now) != bucket.key(before)
+                            let anchor = self.day_anchor;
+                            key_at(anchor, bucket, now) != key_at(anchor, bucket, before)
                         });
                     Value::Bool(changed)
                 }
@@ -2284,7 +2291,7 @@ impl<'a> Evaluator<'a> {
         let Some(bar) = self.bars.get(self.bar).cloned() else {
             return Value::Na;
         };
-        let key = bucket.key(bar.time.timestamp_millis());
+        let key = key_at(self.day_anchor, bucket, bar.time.timestamp_millis());
         let mut slot = self
             .security
             .remove(&(id, bucket))
@@ -2306,14 +2313,16 @@ impl<'a> Evaluator<'a> {
                 // The higher bar is known whole from the first chart bar of its bucket, which is
                 // what `lookahead_on` repaints: `open` and `time` belong to that first bar.
                 let mut first = self.bar;
-                while first > 0 && bucket.key(self.bars[first - 1].time.timestamp_millis()) == key
+                let anchor = self.day_anchor;
+                while first > 0
+                    && key_at(anchor, bucket, self.bars[first - 1].time.timestamp_millis()) == key
                 {
                     first -= 1;
                 }
                 let mut whole = self.bars[first].clone();
                 let mut ahead = first + 1;
                 while let Some(next) = self.bars.get(ahead) {
-                    if bucket.key(next.time.timestamp_millis()) != key {
+                    if key_at(anchor, bucket, next.time.timestamp_millis()) != key {
                         break;
                     }
                     whole.high = whole.high.max(next.high);
@@ -2359,7 +2368,7 @@ impl<'a> Evaluator<'a> {
             let Some(bar) = self.bars.get(index).cloned() else {
                 break;
             };
-            let at = bucket.key(bar.time.timestamp_millis());
+            let at = key_at(self.day_anchor, bucket, bar.time.timestamp_millis());
             if key != Some(at) {
                 if key.is_some() {
                     let completed = slot.bars.len() - 1;
@@ -2690,12 +2699,13 @@ impl<'a> Evaluator<'a> {
                     .map(str::trim)
                     .filter(|text| !text.is_empty())
                     .and_then(Bucket::parse);
+                let anchor = self.day_anchor;
                 let inside = |bucket: Bucket| {
-                    let key = bucket.key(bar_time as i64);
+                    let key = key_at(anchor, bucket, bar_time as i64);
                     Value::Num(if name == "time_close" {
-                        bucket.close(key) as f64
+                        close_at(anchor, bucket, key) as f64
                     } else {
-                        bucket.start(key) as f64
+                        start_at(anchor, bucket, key) as f64
                     })
                 };
                 if let Some(value) = self.session_time(name, args) {
@@ -4202,6 +4212,47 @@ impl Bucket {
     }
 }
 
+/// The bar group a timestamp belongs to, with days counted from `anchor`: the time of day the
+/// session opens, so the evening a venue opens before UTC midnight is one day and not two.
+fn key_at(anchor: i64, bucket: Bucket, millis: i64) -> i64 {
+    match bucket {
+        Bucket::Day => (millis - anchor).div_euclid(86_400_000),
+        _ => bucket.key(millis),
+    }
+}
+
+/// The open time of the group `key_at` names.
+fn start_at(anchor: i64, bucket: Bucket, key: i64) -> i64 {
+    match bucket {
+        Bucket::Day => key * 86_400_000 + anchor,
+        _ => bucket.start(key),
+    }
+}
+
+/// The time the group `key_at` names closes.
+fn close_at(anchor: i64, bucket: Bucket, key: i64) -> i64 {
+    match bucket {
+        Bucket::Day => start_at(anchor, bucket, key) + 86_400_000,
+        _ => bucket.close(key),
+    }
+}
+
+/// The time of day trading days start, in milliseconds since midnight UTC, read from the open
+/// after the longest gap between bars: a week of FX bars opens at the Sunday session, so its days
+/// count from there. A series that never closes for a day keeps the calendar day.
+fn session_anchor(bars: &[Bar]) -> i64 {
+    let mut longest = 0;
+    let mut anchor = 0;
+    for pair in bars.windows(2) {
+        let gap = pair[1].time.timestamp_millis() - pair[0].time.timestamp_millis();
+        if gap > longest {
+            longest = gap;
+            anchor = pair[1].time.timestamp_millis().rem_euclid(86_400_000);
+        }
+    }
+    if longest < 86_400_000 { 0 } else { anchor }
+}
+
 /// The first instant of the month `year * 12 + month0`.
 fn month_first(key: i64) -> i64 {
     let year = key.div_euclid(12) as i32;
@@ -5276,6 +5327,34 @@ plot(g(2))
         // The first bar and the first bar of February: January 31st starts a day but no month.
         assert_eq!(output.plots[0].values, [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(output.plots[1].values, [1.0, 1.0, 0.0, 1.0]);
+    }
+
+    /// A venue that opens its week at 22:00 UTC has one Monday: the session's first bar starts
+    /// the day, and the UTC midnight inside that session does not start it again.
+    #[test]
+    fn a_session_that_opens_before_midnight_has_one_day() {
+        let at = |time| Bar::new(time, 10.0, 11.0, 9.0, 10.0, 1.0);
+        let friday = Utc.with_ymd_and_hms(2024, 1, 5, 20, 55, 0).unwrap();
+        let sunday = Utc.with_ymd_and_hms(2024, 1, 7, 22, 0, 0).unwrap();
+        let midnight = Utc.with_ymd_and_hms(2024, 1, 8, 0, 0, 0).unwrap();
+        let bars = vec![
+            at(friday),
+            at(sunday),
+            at(sunday + chrono::Duration::minutes(115)),
+            at(midnight),
+            at(midnight + chrono::Duration::minutes(5)),
+        ];
+        let output = run_in(
+            "indicator(\"T\")\nplot(timeframe.change(\"D\") ? 1 : 0)\nplot(session.isfirstbar ? 1 : 0)\n",
+            bars,
+            Context {
+                timeframe: egui_charts::model::Timeframe::Min5,
+                ..Context::default()
+            },
+        );
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        assert_eq!(output.plots[0].values, [1.0, 1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(output.plots[1].values, [1.0, 1.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]

@@ -800,18 +800,26 @@ impl SettingsDialog {
                 }
                 ui.add_space(theme.spacing.md);
                 let can_save = self.templates.ready() && !name.trim().is_empty();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    save = Button::new(l10n::text(ui.ctx(), "Save"))
-                        .primary()
-                        .enabled(can_save)
-                        .show(ui)
-                        .clicked()
-                        || (can_save && ui.input(|input| input.key_pressed(egui::Key::Enter)));
-                    cancel = Button::new(l10n::text(ui.ctx(), "Cancel"))
-                        .ghost()
-                        .show(ui)
-                        .clicked();
-                });
+                // A fixed row: a plain right-to-left layout would stretch to the window height.
+                ui.allocate_ui_with_layout(
+                    Vec2::new(
+                        ui.available_width(),
+                        DESIGN_TOKENS.sizing.settings_dialog.button_height,
+                    ),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        save = Button::new(l10n::text(ui.ctx(), "Save"))
+                            .primary()
+                            .enabled(can_save)
+                            .show(ui)
+                            .clicked()
+                            || (can_save && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+                        cancel = Button::new(l10n::text(ui.ctx(), "Cancel"))
+                            .ghost()
+                            .show(ui)
+                            .clicked();
+                    },
+                );
             });
 
         if save {
@@ -1752,6 +1760,8 @@ mod tests {
         dialog.open(ChartSettingsState::default());
         dialog.save_name = Some(String::new());
         let mut shown = [false; 3];
+        let mut label_y = 0.0;
+        let mut cancel_y = 0.0;
         for _ in 0..3 {
             let output = ctx.run_ui(
                 egui::RawInput {
@@ -1771,11 +1781,26 @@ mod tests {
                     matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
                 });
             }
+            for shape in &output.shapes {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    match text.galley.text() {
+                        "Template name:" => label_y = text.pos.y,
+                        "Cancel" => cancel_y = text.pos.y,
+                        _ => {}
+                    }
+                }
+            }
             output.drop_without_applying_deltas();
         }
         assert_eq!(
             shown, [true; 3],
             "the title, the name label and the actions"
+        );
+        assert!(
+            cancel_y - label_y < 200.0,
+            "the dialog hugs its content: {} above, {} below",
+            label_y,
+            cancel_y
         );
     }
 

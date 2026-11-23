@@ -312,7 +312,7 @@ impl Chrome {
                 error_hl: Color32::from_rgba_unmultiplied(0xf2, 0x36, 0x45, 36),
                 find_hl: Color32::from_rgba_unmultiplied(0xff, 0xeb, 0x3b, 40),
                 find_current: Color32::from_rgba_unmultiplied(0xff, 0xc8, 0x00, 130),
-                occurrence_hl: Color32::from_rgba_unmultiplied(0x74, 0x9b, 0xf3, 40),
+                occurrence_hl: Color32::from_rgba_unmultiplied(0x74, 0x9b, 0xf3, 110),
                 guide: Color32::from_white_alpha(22),
                 minimap_view: Color32::from_white_alpha(52),
                 minimap_problem: Color32::from_rgb(0xf2, 0x36, 0x45),

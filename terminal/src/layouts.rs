@@ -169,6 +169,56 @@ fn refresh_tab_market(charts: &[Chart], tab: &mut Tab) {
     };
 }
 
+/// The tab's title as one job, so it truncates as a whole: the configured parts, a space apart,
+/// with the change pointed at by the filled triangle TradingView uses.
+fn tab_title_job(
+    parts: &[TabTitlePart],
+    tab: &Tab,
+    up: egui::Color32,
+    down: egui::Color32,
+    body: f32,
+    text: egui::Color32,
+    muted: egui::Color32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let format = |color| egui::TextFormat {
+        font_id: egui::FontId::proportional(body),
+        color,
+        ..Default::default()
+    };
+    let mut push = |job: &mut egui::text::LayoutJob, part: &str, color| {
+        if !job.sections.is_empty() {
+            job.append(" ", 0.0, format(text));
+        }
+        job.append(part, 0.0, format(color));
+    };
+    let color = if tab.change >= 0.0 { up } else { down };
+    for part in parts {
+        match part {
+            TabTitlePart::Ticker => push(&mut job, &tab.ticker, text),
+            TabTitlePart::ChangeIcon => {
+                let icon = if tab.change >= 0.0 { "▲" } else { "▼" };
+                push(&mut job, icon, color);
+            }
+            TabTitlePart::LastPrice => {
+                let price = format!("{:.2}", tab.last);
+                push(&mut job, &price, text);
+            }
+            TabTitlePart::ChangePercent => {
+                let percent = format!("{:+.2}%", tab.change);
+                push(&mut job, &percent, color);
+            }
+            TabTitlePart::LayoutName => {
+                if let Some(layout) = &tab.layout {
+                    push(&mut job, layout, muted);
+                }
+            }
+            _ => {}
+        }
+    }
+    job
+}
+
 impl Terminal {
     pub(super) fn layouts_init(&mut self) {
         self.layouts.tabs.push(Tab::unnamed(1));
@@ -848,43 +898,15 @@ impl Terminal {
                             )
                         } else {
                             // One job for the parts, so the title truncates as a whole.
-                            let mut job = egui::text::LayoutJob::default();
-                            let format = |color| egui::TextFormat {
-                                font_id: egui::FontId::proportional(body),
-                                color,
-                                ..Default::default()
-                            };
-                            let color = if tab.change >= 0.0 { up } else { down };
-                            for part in &parts {
-                                match part {
-                                    TabTitlePart::Ticker => {
-                                        job.append(&tab.ticker, 0.0, format(self.theme.ui.text));
-                                    }
-                                    TabTitlePart::ChangeIcon => {
-                                        let icon = if tab.change >= 0.0 { "↑" } else { "↓" };
-                                        job.append(icon, 0.0, format(color));
-                                    }
-                                    TabTitlePart::LastPrice => {
-                                        let price = format!("{:.2}", tab.last);
-                                        job.append(&price, 0.0, format(self.theme.ui.text));
-                                    }
-                                    TabTitlePart::ChangePercent => {
-                                        let percent = format!("{:+.2}%", tab.change);
-                                        job.append(&percent, 0.0, format(color));
-                                    }
-                                    TabTitlePart::LayoutName => {
-                                        if let Some(layout) = &tab.layout {
-                                            job.append(
-                                                layout,
-                                                0.0,
-                                                format(self.theme.ui.text_muted),
-                                            );
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            egui::WidgetText::from(job)
+                            egui::WidgetText::from(tab_title_job(
+                                &parts,
+                                tab,
+                                up,
+                                down,
+                                body,
+                                self.theme.ui.text,
+                                self.theme.ui.text_muted,
+                            ))
                         };
                         // The dragged tab is drawn again under the pointer, so it keeps its text.
                         if Some(index) == drag {
@@ -2447,5 +2469,43 @@ mod tests {
             storage.get(StoreKind::Layouts, "Fresh").is_some(),
             "the created layout is stored under the name it was given"
         );
+    }
+
+    /// TradingView's tab title: the parts a space apart, the change shown as a filled triangle.
+    #[test]
+    fn tab_title_parts_sit_a_space_apart_behind_a_triangle() {
+        let mut tab = Tab::unnamed(1);
+        tab.ticker = "GER40F".into();
+        tab.last = 25_371.5;
+        tab.change = -1.25;
+        tab.layout = Some("US.index".into());
+        let parts = [
+            TabTitlePart::Ticker,
+            TabTitlePart::ChangeIcon,
+            TabTitlePart::LastPrice,
+            TabTitlePart::ChangePercent,
+            TabTitlePart::LayoutName,
+        ];
+        let job = tab_title_job(
+            &parts,
+            &tab,
+            egui::Color32::GREEN,
+            egui::Color32::RED,
+            13.0,
+            egui::Color32::WHITE,
+            egui::Color32::GRAY,
+        );
+        assert_eq!(job.text, "GER40F ▼ 25371.50 -1.25% US.index");
+        tab.change = 0.0;
+        let job = tab_title_job(
+            &parts,
+            &tab,
+            egui::Color32::GREEN,
+            egui::Color32::RED,
+            13.0,
+            egui::Color32::WHITE,
+            egui::Color32::GRAY,
+        );
+        assert!(job.text.contains("▲"), "a rise points up: {}", job.text);
     }
 }

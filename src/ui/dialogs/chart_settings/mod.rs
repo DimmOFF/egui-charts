@@ -786,6 +786,9 @@ impl SettingsDialog {
                         .width(rect.width())
                         .show(|ui| {
                             egui::ScrollArea::vertical()
+                                // Without this the area shrinks to the widest name, and the
+                                // rows stop at the field's left edge.
+                                .auto_shrink([false, true])
                                 .max_height(
                                     DESIGN_TOKENS
                                         .sizing
@@ -2791,5 +2794,87 @@ mod tests {
         };
         settings.apply_to_chart(&mut second).unwrap();
         assert_eq!(margin(&second), (7.5, None, (12.0, 7.5)));
+    }
+
+    /// The list of saved names hangs under the whole name field and its rows fill it, as in
+    /// TradingView, rather than shrinking to the widest name.
+    #[test]
+    fn the_saved_names_list_is_as_wide_as_the_name_field() {
+        let ctx = Context::default();
+        let theme = Theme::light();
+        crate::theme::apply_to_egui(&ctx, &theme);
+        crate::icons::install_loader(&ctx);
+        let mut dialog = SettingsDialog::new();
+        for name in ["Black", "Light"] {
+            dialog
+                .templates
+                .save(name, ChartSettingsState::default())
+                .unwrap();
+        }
+        dialog.open(ChartSettingsState::default());
+        dialog.save_name = Some(String::new());
+        let mut frame = |events| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    dialog.show(ui.ctx(), &theme);
+                },
+            );
+            let rects: Vec<(Rect, &'static str)> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    let rect = shape.shape.visual_bounding_rect();
+                    (rect.width() > 300.0).then_some((
+                        rect,
+                        match &shape.shape {
+                            egui::Shape::Rect(_) => "rect",
+                            egui::Shape::Mesh(_) => "mesh",
+                            egui::Shape::Text(_) => "text",
+                            _ => "other",
+                        },
+                    ))
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            rects
+        };
+        frame(vec![]);
+        let field = frame(vec![])
+            .into_iter()
+            .find(|(rect, kind)| *kind == "rect" && rect.height() < 60.0)
+            .map(|(rect, _)| rect)
+            .expect("the name field");
+        let pos = egui::pos2(field.right() - 12.0, field.center().y);
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: Default::default(),
+            }]);
+        }
+        // The popup is drawn on the frames after it opens.
+        frame(vec![]);
+        let all = frame(vec![]);
+        // The list is drawn as one group, a shadow's width of bleed around its frame.
+        let list = all
+            .iter()
+            .map(|(rect, _)| *rect)
+            .find(|rect| {
+                rect.top() > field.top()
+                    && rect.width() >= field.width()
+                    && rect.width() <= field.width() + 12.0
+            })
+            .expect("the list is drawn at the field's width, not the widest name's");
+        assert!(
+            list.left() <= field.left() && list.right() >= field.right(),
+            "the list {list:?} hangs under the field {field:?}"
+        );
     }
 }

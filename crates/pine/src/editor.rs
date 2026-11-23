@@ -11,6 +11,7 @@
 mod assist;
 mod syntax;
 
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -91,6 +92,10 @@ pub struct PineScripts {
     console_open: bool,
     /// The names of the scripts opened last, newest first.
     recent: Vec<String>,
+    /// Typed drafts that differ from their stored source, by script.
+    drafts: BTreeMap<ScriptId, String>,
+    /// The frame time the drafts were last written to the state file.
+    drafts_saved_at: f64,
     /// The "Open my script" dialog, while it is shown.
     dialog: Option<OpenDialog>,
     /// Lines (1-based) the live check reports a problem on.
@@ -107,6 +112,8 @@ pub struct PineScripts {
     code_view_height: f32,
     /// Where the minimap asked the code to scroll to.
     pending_scroll: Option<f32>,
+    /// A line (0-based) a problem or a console entry asked the code to show and put the caret on.
+    pending_line: Option<usize>,
     /// Whether the code field had the focus in the last frame.
     code_focused: bool,
     /// The caret, as a character index, in the last frame.
@@ -138,6 +145,8 @@ impl Default for PineScripts {
             console: Vec::new(),
             console_open: true,
             recent: Vec::new(),
+            drafts: BTreeMap::new(),
+            drafts_saved_at: 0.0,
             dialog: None,
             marks: Vec::new(),
             problems: Vec::new(),
@@ -146,6 +155,7 @@ impl Default for PineScripts {
             completion_dismissed: None,
             code_view_height: 0.0,
             pending_scroll: None,
+            pending_line: None,
             code_focused: false,
             cursor_char: 0,
             pending: None,
@@ -259,6 +269,9 @@ struct EditorState {
     pinned: bool,
     recent: Vec<String>,
     starred: Vec<ScriptId>,
+    /// The typed drafts that differ from the stored source, so a switch of scripts or a closed
+    /// app does not lose them.
+    drafts: BTreeMap<ScriptId, String>,
 }
 
 /// The colours of the editor around the code. Measured from TradingView's dark theme where
@@ -281,6 +294,8 @@ struct Chrome {
     /// The minimap band over the part of the script the code field shows: light over dark code,
     /// dark over light code, as in TradingView.
     minimap_view: Color32,
+    /// The minimap tick on a line the live check reports a problem on.
+    minimap_problem: Color32,
     muted: Color32,
     console_text: Color32,
 }
@@ -300,6 +315,7 @@ impl Chrome {
                 occurrence_hl: Color32::from_rgba_unmultiplied(0x74, 0x9b, 0xf3, 40),
                 guide: Color32::from_white_alpha(22),
                 minimap_view: Color32::from_white_alpha(52),
+                minimap_problem: Color32::from_rgb(0xf2, 0x36, 0x45),
                 muted: Color32::from_rgb(0x8f, 0x8f, 0x8f),
                 console_text: Color32::from_rgb(0xb8, 0xb8, 0xb8),
             }
@@ -316,6 +332,7 @@ impl Chrome {
                 occurrence_hl: Color32::from_rgba_unmultiplied(0x29, 0x62, 0xff, 40),
                 guide: Color32::from_black_alpha(22),
                 minimap_view: Color32::from_black_alpha(32),
+                minimap_problem: Color32::from_rgb(0xc6, 0x28, 0x28),
                 muted: Color32::from_rgb(0x78, 0x7b, 0x86),
                 console_text: Color32::from_rgb(0x43, 0x46, 0x51),
             }
@@ -415,8 +432,16 @@ impl PineScripts {
             editing,
             pinned: state.pinned,
             recent: state.recent,
+            drafts: state.drafts,
             ..Self::default()
         };
+        // A draft typed before the last close opens with the script it belongs to.
+        let draft = pine
+            .current()
+            .and_then(|script| pine.drafts.get(&script.id).cloned());
+        if let Some(draft) = draft {
+            pine.draft = draft;
+        }
         pine.refresh_problems();
         pine
     }
@@ -458,6 +483,11 @@ impl PineScripts {
             return false;
         }
         self.ctx = Some(ui.ctx().clone());
+        // A closing app writes the drafts it holds, so the next run opens with them.
+        if ui.ctx().input(|input| input.viewport().close_requested()) {
+            self.keep_draft();
+            self.save_state();
+        }
         if self.pinned {
             self.show_docked(ui, on_chart)
         } else {
@@ -496,6 +526,38 @@ impl PineScripts {
 
     fn current(&self) -> Option<&SavedScript> {
         self.editing.and_then(|at| self.scripts.get(at))
+    }
+
+    /// Whether the draft carries edits the store has not saved.
+    fn is_dirty(&self) -> bool {
+        self.current()
+            .is_some_and(|script| script.source != self.draft)
+    }
+
+    /// Moves the draft into the state, so selecting another script or closing the app keeps it.
+    fn keep_draft(&mut self) {
+        // shortcut: a new script has no id until its first save, so its draft lives in memory only.
+        let Some(script) = self.current() else {
+            return;
+        };
+        let id = script.id;
+        if script.source == self.draft {
+            self.drafts.remove(&id);
+        } else {
+            self.drafts.insert(id, self.draft.clone());
+        }
+    }
+
+    /// Keeps the draft in the state file at most once a second while typing, so an app closed by
+    /// accident costs a second of work at most.
+    fn remember_draft(&mut self, ctx: &egui::Context) {
+        self.keep_draft();
+        let now = ctx.input(|input| input.time);
+        if now - self.drafts_saved_at < 1.0 {
+            return;
+        }
+        self.drafts_saved_at = now;
+        self.save_state();
     }
 
     fn show_window(&mut self, ctx: &egui::Context, on_chart: Option<SeriesId>) -> bool {
@@ -687,8 +749,9 @@ impl PineScripts {
         let name = self
             .current()
             .map_or("Untitled script", |script| script.name.as_str());
+        let dirty = if self.is_dirty() { " \u{2022}" } else { "" };
         // The trailing em spaces leave room for the chevron painted over the button.
-        let label = format!("~  {name}\u{2003}\u{2003}");
+        let label = format!("~  {name}{dirty}\u{2003}\u{2003}");
         let button = egui::Button::new(egui::RichText::new(label).strong())
             .frame_when_inactive(false)
             .min_size(vec2(0.0, ButtonSize::MD.pixels()));
@@ -772,6 +835,7 @@ impl PineScripts {
         let mut changed = false;
         match action {
             Some(MenuAction::New(kind)) => {
+                self.keep_draft();
                 self.editing = None;
                 self.draft = kind.source().to_owned();
                 self.find.current = 0;
@@ -1181,6 +1245,25 @@ impl PineScripts {
         let content_width = (longest as f32 + 8.0) * digit;
         let rows = (height / row_height).ceil() as usize + 1;
         let id = egui::Id::unique("pine-code-edit");
+        // A problem or a console entry asked for a line: show it and put the caret on it.
+        if let Some(line) = self.pending_line.take() {
+            self.pending_scroll = Some((line as f32 * row_height - height * 0.5).max(0.0));
+            let at = self
+                .draft
+                .lines()
+                .take(line)
+                .map(|text| text.len() + 1)
+                .sum::<usize>()
+                .min(self.draft.len());
+            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(self.draft[..at].chars().count()),
+                )));
+            state.store(ui.ctx(), id);
+            ui.ctx().memory_mut(|memory| memory.request_focus(id));
+        }
         if self.code_focused {
             self.edit_keys(ui.ctx(), id);
         }
@@ -1226,6 +1309,7 @@ impl PineScripts {
                 if output.response.changed() {
                     typed = true;
                     self.refresh_problems();
+                    self.remember_draft(ui.ctx());
                 }
                 if output.response.clicked() {
                     self.completion = None;
@@ -1446,6 +1530,18 @@ impl PineScripts {
                 chrome.gutter,
             );
         }
+        // A red square for every line the live check reports a problem on, as TradingView does.
+        for line in &self.marks {
+            let y = top + (line - 1) as f32 * line_px;
+            painter.rect_filled(
+                Rect::from_min_size(
+                    pos2(rect.right() - 13.0, y),
+                    vec2(5.0, (line_px * 1.5).max(4.0)),
+                ),
+                0.0,
+                chrome.minimap_problem,
+            );
+        }
 
         let response = ui.interact(rect, egui::Id::unique("pine-minimap"), Sense::click_and_drag());
         if response.clicked() || response.dragged() {
@@ -1499,27 +1595,44 @@ impl PineScripts {
                 return;
             }
         }
-        let (tab, enter) = ctx.input_mut(|input| {
+        // `consume_key` ignores an extra Shift, so Shift+Tab has to be taken before Tab.
+        let (shift_tab, tab, enter, comment) = ctx.input_mut(|input| {
             (
+                input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab),
                 input.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
                 input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                input.consume_key(egui::Modifiers::COMMAND, egui::Key::Slash),
             )
         });
-        if !tab && !enter {
+        if !tab && !shift_tab && !enter && !comment {
             return;
         }
         let Some(range) = egui::TextEdit::load_state(ctx, id).and_then(|state| state.cursor.char_range())
         else {
             return;
         };
+        if comment || shift_tab || (tab && !range.is_empty()) {
+            let edit = if comment {
+                LineEdit::Comment
+            } else if shift_tab {
+                LineEdit::Outdent
+            } else {
+                LineEdit::Indent
+            };
+            let mapped = edit_lines(&mut self.draft, range, edit);
+            let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+            state.cursor.set_char_range(Some(mapped));
+            state.store(ctx, id);
+            self.completion = None;
+            self.refresh_problems();
+            self.remember_draft(ctx);
+            return;
+        }
         let [start, _] = range.sorted_cursors();
         if tab {
-            // A selection is left alone: replacing it with spaces would delete it.
-            if range.is_empty() {
-                let column = line_col(&self.draft, start.index.into()).1 - 1;
-                let spaces = 4 - column % 4;
-                insert_text(ctx, id, &mut self.draft, &" ".repeat(spaces));
-            }
+            let column = line_col(&self.draft, start.index.into()).1 - 1;
+            let spaces = 4 - column % 4;
+            insert_text(ctx, id, &mut self.draft, &" ".repeat(spaces));
         } else {
             let indent = auto_indent(&self.draft, start.index.into());
             insert_text(ctx, id, &mut self.draft, &format!("\n{indent}"));
@@ -1537,6 +1650,7 @@ impl PineScripts {
             [rect.left_top(), rect.right_top()],
             Stroke::new(1.0, chrome.border),
         );
+        let mut jump = None;
         ui.scope_builder(UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 6.0))), |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("pine-console")
@@ -1549,13 +1663,24 @@ impl PineScripts {
                             Level::Warn => ui.visuals().warn_fg_color,
                             Level::Error => ui.visuals().error_fg_color,
                         };
-                        ui.label(
-                            egui::RichText::new(format!("{}  {}", line.time, line.text))
-                                .color(color),
-                        );
+                        let text = egui::RichText::new(format!("{}  {}", line.time, line.text))
+                            .color(color);
+                        let named = line_named(&line.text);
+                        let response = ui.add(egui::Label::new(text).sense(Sense::click()));
+                        if response.clicked()
+                            && let Some(at) = named
+                        {
+                            jump = Some(at - 1);
+                        }
+                        if named.is_some() {
+                            response.on_hover_text("Go to the line");
+                        }
                     }
                 });
         });
+        if let Some(line) = jump {
+            self.pending_line = Some(line);
+        }
     }
 
     /// The bottom bar: the console toggle, the saved version, the caret and the Pine version.
@@ -1604,12 +1729,20 @@ impl PineScripts {
                         .map(|problem| format!("line {}: {}", problem.line, problem.message))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    ui.label(
-                        egui::RichText::new(label)
-                            .size(12.0)
-                            .color(ui.visuals().error_fg_color),
-                    )
-                    .on_hover_text(details);
+                    let response = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(label)
+                                .size(12.0)
+                                .color(ui.visuals().error_fg_color),
+                        )
+                        .sense(Sense::click()),
+                    );
+                    if response.clicked()
+                        && let Some(first) = self.problems.first()
+                    {
+                        self.pending_line = Some(first.line.saturating_sub(1));
+                    }
+                    response.on_hover_text(details);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(text(pine));
@@ -1771,13 +1904,18 @@ impl PineScripts {
         }
     }
 
-    /// Opens the stored script `at` in the editor.
+    /// Opens the stored script `at` in the editor, with the draft typed since its last save.
     fn select(&mut self, at: usize) {
+        self.keep_draft();
         let Some(script) = self.scripts.get(at) else {
             return;
         };
         let name = script.name.clone();
-        self.draft = script.source.clone();
+        self.draft = self
+            .drafts
+            .get(&script.id)
+            .cloned()
+            .unwrap_or_else(|| script.source.clone());
         self.editing = Some(at);
         self.find.current = 0;
         self.completion = None;
@@ -1803,6 +1941,7 @@ impl PineScripts {
             return false;
         }
         self.scripts.remove(at);
+        self.drafts.remove(&script.id);
         match self.editing {
             Some(editing) if editing == at => {
                 self.editing = None;
@@ -1906,6 +2045,7 @@ impl PineScripts {
         let editing = self
             .editing
             .and_then(|at| self.scripts.get(at).map(|script| (at, script.id, script.name.clone())));
+        let stored;
         match editing {
             Some((at, id, old_name)) => {
                 // The store snapshots only a changed source, and reports the new version.
@@ -1941,6 +2081,7 @@ impl PineScripts {
                     updated,
                     starred: previous.starred,
                 };
+                stored = Some(id);
             }
             None => match self
                 .store
@@ -1956,12 +2097,18 @@ impl PineScripts {
                         starred: false,
                     });
                     self.editing = Some(self.scripts.len() - 1);
+                    stored = Some(id);
                 }
                 Err(error) => {
                     self.log(Level::Error, format!("Could not store `{name}`: {error}"));
                     return false;
                 }
             },
+        }
+        // The stored source now matches the draft, so it no longer needs keeping.
+        if let Some(id) = stored {
+            self.drafts.remove(&id);
+            self.save_state();
         }
         let mut reported = false;
         for note in study.diagnostics() {
@@ -2099,6 +2246,7 @@ impl PineScripts {
                 .filter(|script| script.starred)
                 .map(|script| script.id)
                 .collect(),
+            drafts: self.drafts.clone(),
         };
         let json = match serde_json::to_vec_pretty(&state) {
             Ok(json) => json,
@@ -2289,6 +2437,106 @@ fn auto_indent(text: &str, index: usize) -> String {
     indent
 }
 
+/// How the line keys change every line a selection touches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineEdit {
+    Indent,
+    Outdent,
+    Comment,
+}
+
+/// Indents, outdents or toggles the comment of every line the selection touches, as TradingView
+/// does, and returns the selection mapped onto the new text.
+fn edit_lines(
+    text: &mut String,
+    range: egui::text::CCursorRange,
+    edit: LineEdit,
+) -> egui::text::CCursorRange {
+    let [start, end] = range.sorted_cursors();
+    let (start, end) = (
+        byte_at(text, start.index.into()),
+        byte_at(text, end.index.into()),
+    );
+    let first = text[..start].rfind('\n').map_or(0, |at| at + 1);
+    // A selection that ends right after a newline does not reach the line below it.
+    let before_end = if text[..end].ends_with('\n') {
+        &text[..end - 1]
+    } else {
+        &text[..end]
+    };
+    let last = before_end.rfind('\n').map_or(0, |at| at + 1);
+    let mut starts = vec![first];
+    loop {
+        let at = *starts.last().expect("the first line is in the list");
+        if at >= last {
+            break;
+        }
+        match text[at..].find('\n') {
+            Some(next) => starts.push(at + next + 1),
+            None => break,
+        }
+    }
+    let line_of = |at: usize| text[at..].split('\n').next().unwrap_or_default();
+    let commented = starts.iter().all(|at| {
+        let line = line_of(*at);
+        line.trim().is_empty() || line.trim_start().starts_with("//")
+    });
+    let mut changes: Vec<(usize, usize, &'static str)> = Vec::new();
+    for at in &starts {
+        let line = line_of(*at);
+        match edit {
+            LineEdit::Indent => changes.push((*at, 0, "    ")),
+            LineEdit::Outdent => {
+                let removed = if line.starts_with('\t') {
+                    1
+                } else {
+                    line.chars().take_while(|c| *c == ' ').count().min(4)
+                };
+                if removed > 0 {
+                    changes.push((*at, removed, ""));
+                }
+            }
+            LineEdit::Comment => {
+                let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+                let body = &line[indent..];
+                if commented {
+                    let removed = if body.starts_with("// ") { 3 } else { 2 };
+                    if body.starts_with("//") {
+                        changes.push((*at + indent, removed, ""));
+                    }
+                } else {
+                    changes.push((*at + indent, 0, "// "));
+                }
+            }
+        }
+    }
+    let start = shift_position(start, &changes);
+    let end = shift_position(end, &changes);
+    for (at, removed, inserted) in changes.iter().rev() {
+        text.replace_range(*at..*at + removed, inserted);
+    }
+    egui::text::CCursorRange::two(
+        egui::text::CCursor::new(text[..start].chars().count()),
+        egui::text::CCursor::new(text[..end].chars().count()),
+    )
+}
+
+/// Where `position` of the old text lands once `changes` are applied: insertions push it right,
+/// removals pull it left, and a position inside a removal sits at the inserted text.
+fn shift_position(position: usize, changes: &[(usize, usize, &'static str)]) -> usize {
+    let mut shift = 0i64;
+    for (at, removed, inserted) in changes {
+        if position >= at + removed {
+            shift += inserted.len() as i64 - *removed as i64;
+        } else if position > *at {
+            return (*at as i64 + shift + inserted.len() as i64) as usize;
+        } else {
+            break;
+        }
+    }
+    (position as i64 + shift) as usize
+}
+
 /// Replaces the selection of the field `id` with `insert` and puts the caret after it.
 fn insert_text(ctx: &egui::Context, id: egui::Id, text: &mut String, insert: &str) {
     let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
@@ -2324,6 +2572,13 @@ fn replace_range(
         .cursor
         .set_char_range(Some(egui::text::CCursorRange::one(caret)));
     state.store(ctx, id);
+}
+
+/// The 1-based line a console entry names, as in `line 42: unexpected token`.
+fn line_named(text: &str) -> Option<usize> {
+    let rest = text.split("line ").nth(1)?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok().filter(|line| *line > 0)
 }
 
 /// The Pine version a script declares, or 6.
@@ -2424,10 +2679,43 @@ mod tests {
         pine
     }
 
+    /// A typed draft survives selecting another script and coming back, and the name shows it as
+    /// edited until the store has it.
+    #[test]
+    fn switching_scripts_keeps_the_typed_draft() {
+        let first = "//@version=6\nindicator(\"One\")\nplot(close)\n";
+        let second = "//@version=6\nindicator(\"Two\")\nplot(open)\n";
+        let mut pine = editor(&[("One", first), ("Two", second)]);
+        pine.draft.push_str("plot(high)\n");
+        assert!(pine.is_dirty());
+        pine.select(1);
+        assert!(!pine.is_dirty(), "the second script is untouched");
+        pine.select(0);
+        assert!(pine.draft.ends_with("plot(high)\n"));
+        assert!(pine.is_dirty());
+    }
+
+    /// The drafts the state holds survive a write and a read, and a state file from before them
+    /// still loads.
+    #[test]
+    fn saved_drafts_come_back_with_the_state() {
+        let id = ScriptId::nil();
+        let mut state = EditorState::default();
+        state.drafts.insert(id, "plot(close)".to_owned());
+        let json = serde_json::to_string(&state).expect("written");
+        let back: EditorState = serde_json::from_str(&json).expect("read");
+        assert_eq!(
+            back.drafts.get(&id).map(String::as_str),
+            Some("plot(close)")
+        );
+        let old: EditorState =
+            serde_json::from_str("{\"pinned\":true,\"recent\":[],\"starred\":[]}").expect("old");
+        assert!(old.drafts.is_empty());
+    }
+
     /// A docked editor takes its width before the terminal draws, a floating one takes none.
     #[test]
-    fn a_pinned_editor_claims_the_width_before_the_terminal() {
-        for pinned in [false, true] {
+    fn a_pinned_editor_claims_the_width_before_the_terminal() {        for pinned in [false, true] {
             let ctx = egui::Context::default();
             let screen =
                 egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1200.0, 800.0));
@@ -2666,10 +2954,54 @@ mod tests {
         assert_eq!(auto_indent("if a\nplot(close)", 4), "    ");
     }
 
+    /// Tab indents every line of a selection, Shift+Tab takes up to four spaces back, and Ctrl+/
+    /// toggles the comment of the block, keeping the selection on the same text.
+    #[test]
+    fn the_line_keys_work_on_a_selection() {
+        let select = |from: usize, to: usize| {
+            egui::text::CCursorRange::two(
+                egui::text::CCursor::new(from),
+                egui::text::CCursor::new(to),
+            )
+        };
+        let mut text = "a\n  b\n".to_owned();
+        let range = edit_lines(&mut text, select(0, 5), LineEdit::Indent);
+        assert_eq!(text, "    a\n      b\n");
+        assert_eq!((range.secondary.index.0, range.primary.index.0), (4, 13));
+        let range = edit_lines(&mut text, range, LineEdit::Outdent);
+        assert_eq!(text, "a\n  b\n");
+        assert_eq!((range.secondary.index.0, range.primary.index.0), (0, 5));
+        // Shift+Tab stops at the start of the line, and a tab counts as one level.
+        let tag = edit_lines(&mut text, select(1, 1), LineEdit::Outdent);
+        assert_eq!((text.as_str(), tag.secondary.index.0), ("a\n  b\n", 1));
+        text = "\tplot(close)".to_owned();
+        edit_lines(&mut text, select(0, 0), LineEdit::Outdent);
+        assert_eq!(text, "plot(close)");
+        let mut text = "a\n  b\n".to_owned();
+        let range = edit_lines(&mut text, select(0, 5), LineEdit::Comment);
+        assert_eq!(text, "// a\n  // b\n");
+        assert_eq!((range.secondary.index.0, range.primary.index.0), (3, 11));
+        let range = edit_lines(&mut text, range, LineEdit::Comment);
+        assert_eq!(text, "a\n  b\n");
+        assert_eq!((range.secondary.index.0, range.primary.index.0), (0, 5));
+        // A selection that ends right after a newline does not reach the line below.
+        let mut text = "a\nb\n".to_owned();
+        edit_lines(&mut text, select(2, 4), LineEdit::Indent);
+        assert_eq!(text, "a\n    b\n");
+    }
+
+    /// A console entry or a problem that names a line can be clicked to show that line.
+    #[test]
+    fn a_named_line_is_read_from_a_console_entry() {
+        assert_eq!(line_named("line 42: unexpected token"), Some(42));
+        assert_eq!(line_named("compiled `CISD`"), None);
+        assert_eq!(line_named("line 0: nothing"), None);
+        assert_eq!(line_named("line x: nothing"), None);
+    }
+
     /// The Pine version comes from the annotation, and defaults to 6.
     #[test]
-    fn the_pine_version_comes_from_the_annotation() {
-        assert_eq!(pine_version("//@version=5\nplot(close)"), 5);
+    fn the_pine_version_comes_from_the_annotation() {        assert_eq!(pine_version("//@version=5\nplot(close)"), 5);
         assert_eq!(pine_version("plot(close)"), 6);
     }
 }

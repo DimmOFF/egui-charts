@@ -11,7 +11,9 @@ use crate::ui::dialogs::keyboard_shortcuts::shortcut_key_labels;
 use crate::ui::share_controls::ShareControls;
 use crate::ui::top_toolbar::toolbar::DOWNLOAD_ICON;
 use crate::ui_kit::buttons::{ButtonSize, IconButton};
+use crate::ui_kit::dialog::DialogFooter;
 use crate::ui_kit::list_item::{ContentContext, ListItem, ListItemContent};
+use crate::ui_kit::modal::Modal;
 use crate::widget::SavedLayout;
 use egui::{Rect, Role, Ui, WidgetInfo, pos2, vec2};
 use std::collections::VecDeque;
@@ -70,6 +72,8 @@ enum Request {
     Save(String, String),
     /// Saving under the second name, then deleting the first.
     Rename(String, String, String),
+    /// Renaming the stored layout `old` to `new` as it was saved, without the chart on show.
+    RenameSaved(String, String),
     Delete(String),
 }
 
@@ -119,8 +123,10 @@ pub struct LayoutMenu {
     /// [`UserSettings::layout_favorites`](crate::services::UserSettings::layout_favorites).
     pub favorites: Vec<String>,
     favorites_only: bool,
-    editing: Option<bool>,
+    editing: bool,
     new_name: String,
+    /// The layout the rename dialog names: its name as stored, then the name typed so far.
+    renaming: Option<(String, String)>,
     storage: Option<Arc<dyn Storage>>,
     inbox: Arc<Inbox>,
     pending: Option<Request>,
@@ -150,6 +156,7 @@ impl std::fmt::Debug for LayoutMenu {
             .field("favorites_only", &self.favorites_only)
             .field("editing", &self.editing)
             .field("new_name", &self.new_name)
+            .field("renaming", &self.renaming)
             .field("failing", &self.failing)
             .field("edits", &self.edits)
             .field("saved_edits", &self.saved_edits)
@@ -184,8 +191,9 @@ impl LayoutMenu {
             autosave: false,
             favorites: Vec::new(),
             favorites_only: false,
-            editing: None,
+            editing: false,
             new_name: String::new(),
+            renaming: None,
             storage: None,
             inbox: Arc::default(),
             pending: None,
@@ -241,6 +249,9 @@ impl LayoutMenu {
         match &request {
             Request::List => storage.list(self.kind, self.inbox.reply(0)),
             Request::Open(name) | Request::Info(name) | Request::Duplicate(name) => {
+                storage.load(self.kind, name, self.inbox.reply(0));
+            }
+            Request::RenameSaved(name, _) => {
                 storage.load(self.kind, name, self.inbox.reply(0));
             }
             Request::Save(name, document) | Request::Rename(_, name, document) => {
@@ -308,6 +319,28 @@ impl LayoutMenu {
     /// Deletes the layout `name`.
     pub fn delete(&mut self, name: &str) {
         self.request(Request::Delete(name.to_owned()));
+    }
+
+    /// Opens TradingView's rename dialog for the saved layout `name`, as the start page's cards
+    /// do; the menu's own Rename opens it for the layout on show.
+    pub fn begin_rename(&mut self, name: &str) {
+        self.editing = false;
+        self.renaming = Some((name.to_owned(), name.to_owned()));
+    }
+
+    /// Whether the rename dialog is open.
+    pub fn renaming(&self) -> bool {
+        self.renaming.is_some()
+    }
+
+    /// Renames the saved layout `old` to `new` as it was stored, leaving the chart on show as it
+    /// is: a card of the start page renames a layout no tab need show.
+    pub fn rename_saved(&mut self, old: &str, new: &str) {
+        if new.trim().is_empty() {
+            self.error = Some("Enter a layout name".into());
+            return;
+        }
+        self.request(Request::RenameSaved(old.to_owned(), new.to_owned()));
     }
 
     /// Copies the layout `name` under a free name, which the next list shows.
@@ -457,6 +490,35 @@ impl LayoutMenu {
                             }
                         }
                     }
+                    Request::RenameSaved(old, name) => {
+                        let answer = *answer
+                            .downcast::<Result<Option<String>, FeedError>>()
+                            .expect("layout load");
+                        match answer {
+                            // The rename write keeps the document as it was stored.
+                            Ok(Some(document)) => {
+                                self.requests.push_front(Request::Rename(old, name, document));
+                            }
+                            Ok(None) => {
+                                self.layouts.retain(|layout| *layout != old);
+                                self.error = Some(l10n::format_text(
+                                    ctx,
+                                    "{name} no longer exists",
+                                    &[("name", old.as_str())],
+                                ));
+                            }
+                            Err(error) => {
+                                self.error = Some(l10n::format_text(
+                                    ctx,
+                                    "Could not rename {name}: {error}",
+                                    &[
+                                        ("name", old.as_str()),
+                                        ("error", error.to_string().as_str()),
+                                    ],
+                                ))
+                            }
+                        }
+                    }
                     request => {
                         let answer = *answer
                             .downcast::<Result<(), FeedError>>()
@@ -524,7 +586,8 @@ impl LayoutMenu {
                                 Request::List
                                 | Request::Open(_)
                                 | Request::Info(_)
-                                | Request::Duplicate(_),
+                                | Request::Duplicate(_)
+                                | Request::RenameSaved(_, _),
                                 _,
                             ) => unreachable!("not a write"),
                         }
@@ -651,7 +714,68 @@ impl LayoutMenu {
             .show(|ui| {
                 action = self.show_menu(ui);
             });
-        action
+        match self.show_rename_dialog(ui.ctx()) {
+            Some(rename) => rename,
+            None => action,
+        }
+    }
+
+    /// TradingView's "Rename chart layout": the name typed so far returns as the rename it asks
+    /// for, and the dialog stays open until the user renames, cancels or closes it.
+    fn show_rename_dialog(&mut self, ctx: &egui::Context) -> Option<LayoutAction> {
+        let (old, mut name) = self.renaming.take()?;
+        let taken = name.trim() != old.trim()
+            && self
+                .layouts
+                .iter()
+                .any(|layout| layout.trim() == name.trim());
+        let valid = !name.trim().is_empty() && !taken;
+        let mut open = true;
+        let mut rename = false;
+        let mut cancelled = false;
+        Modal::new("rename_layout", "Rename chart layout")
+            .width(400.0)
+            .show(ctx, &mut open, |ui| {
+                let theme = ui.active_theme();
+                ui.label(
+                    egui::RichText::new(l10n::text(ctx, "New layout name"))
+                        .size(theme.text.small)
+                        .color(theme.ui.text_muted),
+                );
+                ui.add_space(theme.spacing.xs);
+                // TradingView puts the cursor in the field as the dialog opens.
+                ui.add(
+                    egui::TextEdit::singleline(&mut name)
+                        .id(egui::Id::unique("rename_layout_name"))
+                        .desired_width(ui.available_width()),
+                )
+                .request_focus();
+                if taken {
+                    ui.label(
+                        egui::RichText::new(l10n::text(
+                            ctx,
+                            "A layout with this name already exists",
+                        ))
+                        .size(theme.text.small)
+                        .color(ui.visuals().error_fg_color),
+                    );
+                }
+                let (ok, cancel) = DialogFooter::new("Rename")
+                    .secondary("Cancel")
+                    .accent_primary()
+                    .primary_enabled(valid)
+                    .show(ui);
+                rename = ok
+                    || (valid && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+                cancelled = cancel;
+            });
+        if rename {
+            return Some(LayoutAction::Rename(old, name.trim().to_owned()));
+        }
+        if open && !cancelled {
+            self.renaming = Some((old, name));
+        }
+        None
     }
 
     /// Named layout menu contents, shared with the save dropdown.
@@ -712,11 +836,12 @@ impl LayoutMenu {
         let rename = menu_row(ui, None, "Rename…", None, None).clicked();
         let save_as = menu_row(ui, None, "Save layout as…", None, None).clicked();
         if rename {
-            self.editing = Some(true);
-            self.new_name = curr.clone();
+            // TradingView renames in a dialog over the chart, not inside the menu.
+            self.begin_rename(&curr);
+            ui.close();
         }
         if save_as {
-            self.editing = Some(false);
+            self.editing = true;
             self.new_name.clear();
         }
         ui.separator();
@@ -731,11 +856,11 @@ impl LayoutMenu {
         {
             self.autosave = !self.autosave;
         }
-        if let Some(is_rename) = self.editing {
+        if self.editing {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.new_name).desired_width(ui.available_width()),
             );
-            if save_as || rename {
+            if save_as {
                 response.request_focus();
             }
             let name = self.new_name.trim();
@@ -745,15 +870,8 @@ impl LayoutMenu {
                 .clicked()
                 || (valid && response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
             {
-                action = if is_rename {
-                    LayoutAction::Rename(
-                        self.curr_layout.clone().unwrap_or_default(),
-                        name.to_owned(),
-                    )
-                } else {
-                    LayoutAction::SaveAs(name.to_owned())
-                };
-                self.editing = None;
+                action = LayoutAction::SaveAs(name.to_owned());
+                self.editing = false;
                 ui.close();
             }
         }
@@ -1124,7 +1242,7 @@ mod tests {
                     .map(|i| format!("{i} {}", "Long layout ".repeat(30)))
                     .collect();
                 menu.curr_layout = Some(menu.layouts[0].clone());
-                menu.editing = Some(true);
+                menu.editing = true;
                 menu.new_name = menu.layouts[0].clone();
                 for pass in 0..2 {
                     let output = ctx.run_ui(

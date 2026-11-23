@@ -371,7 +371,9 @@ impl Terminal {
     }
 
     pub(super) fn layouts_modal(&self) -> bool {
-        self.layouts.chooser || self.layouts.creating.is_some()
+        self.layouts.chooser
+            || self.layouts.creating.is_some()
+            || self.top_toolbar.layout_menu.renaming()
     }
 
     /// Whether the tab on show still asks what to open, before it shows a chart.
@@ -415,6 +417,7 @@ impl Terminal {
         let mut open = None;
         let mut open_tab = None;
         let mut copy = None;
+        let mut rename = None;
         let mut remove = None;
         let mut star = None;
         egui::Area::new(egui::Id::unique("tv_start_page"))
@@ -584,6 +587,10 @@ impl Terminal {
                                             open_tab = Some(name.clone());
                                             ui.close();
                                         }
+                                        if ui.button(l10n::text(&ctx, "Rename…")).clicked() {
+                                            rename = Some(name.clone());
+                                            ui.close();
+                                        }
                                         if ui.button(l10n::text(&ctx, "Make a copy…")).clicked() {
                                             copy = Some(name.clone());
                                             ui.close();
@@ -626,6 +633,10 @@ impl Terminal {
         }
         if let Some(name) = copy {
             self.top_toolbar.layout_menu.duplicate(&name);
+        }
+        if let Some(name) = rename {
+            // The menu's own dialog, over the page: the card's layout may open in no tab.
+            self.top_toolbar.layout_menu.begin_rename(&name);
         }
         if let Some(name) = remove {
             self.perform_layout_action(LayoutAction::Delete(name));
@@ -695,7 +706,7 @@ impl Terminal {
                     }
                 }
             }
-            LayoutAction::Rename(_, new)
+            LayoutAction::Rename(old, new)
                 if !new.trim().is_empty()
                     && !self
                         .layouts
@@ -703,12 +714,38 @@ impl Terminal {
                         .iter()
                         .any(|tab| tab.layout.as_deref() == Some(new.as_str())) =>
             {
-                match self.capture_layout() {
-                    Ok(layout) => {
-                        self.top_toolbar.layout_menu.rename(&new, &layout);
-                        self.layouts.tabs[self.layouts.tab].layout = Some(new.clone());
+                let stored = self.top_toolbar.layout_menu.layouts.contains(&old);
+                let current = self.layouts.tabs[self.layouts.tab].layout.clone();
+                if stored && current.as_deref() != Some(old.as_str()) {
+                    // A card names a layout this tab does not show: rename the stored copy.
+                    self.top_toolbar.layout_menu.rename_saved(&old, &new);
+                } else {
+                    match self.capture_layout() {
+                        Ok(layout) => {
+                            // A tab that names a saved layout is renamed, keeping the chart's
+                            // unsaved changes; one that names none is saved under the new name.
+                            if stored {
+                                self.top_toolbar.layout_menu.rename(&new, &layout);
+                            } else {
+                                self.top_toolbar.layout_menu.save(&new, &layout);
+                            }
+                            let tab = &mut self.layouts.tabs[self.layouts.tab];
+                            tab.layout = Some(new.clone());
+                            if !stored {
+                                // A new tab names its layout here and leaves the start page,
+                                // as naming one through Create layout does.
+                                tab.name = new.clone();
+                                tab.start = false;
+                                refresh_tab_market(&self.charts, tab);
+                            }
+                        }
+                        Err(error) => self.toasts.error(error),
                     }
-                    Err(error) => self.toasts.error(error),
+                }
+                for tab in &mut self.layouts.tabs {
+                    if tab.layout.as_deref() == Some(old.as_str()) {
+                        tab.layout = Some(new.clone());
+                    }
                 }
             }
             LayoutAction::Save => self.save_layout(),
@@ -2507,5 +2544,51 @@ mod tests {
             egui::Color32::GRAY,
         );
         assert!(job.text.contains("▲"), "a rise points up: {}", job.text);
+    }
+
+    /// A tab that names no saved layout is saved under the new name, and a card renames the
+    /// stored layout it shows without touching the tab on the start page.
+    #[test]
+    fn a_new_tab_and_a_card_rename_through_the_same_dialog() {
+        let storage = Arc::new(MemoryStorage::default());
+        let mut terminal = new_terminal(&storage);
+        settle(&mut terminal);
+        layout(&mut terminal, LayoutAction::CreateNew);
+        assert_eq!(terminal.layouts.tabs[1].name, "New Tab");
+        layout(
+            &mut terminal,
+            LayoutAction::Rename("New Tab".into(), "Gold".into()),
+        );
+        assert_eq!(terminal.top_toolbar.layout_menu.layouts, ["Gold"]);
+        assert_eq!(terminal.layouts.tabs[1].name, "Gold");
+        assert_eq!(terminal.layouts.tabs[1].layout.as_deref(), Some("Gold"));
+        assert!(
+            !terminal.layouts.tabs[1].start,
+            "a renamed new tab leaves the start page"
+        );
+        assert!(
+            storage.get(StoreKind::Layouts, "Gold").is_some(),
+            "the tab's own layout is stored under the new name"
+        );
+        // The card of a layout no tab shows renames the stored copy.
+        layout(&mut terminal, LayoutAction::CreateNew);
+        layout(
+            &mut terminal,
+            LayoutAction::Rename("Gold".into(), "Silver".into()),
+        );
+        assert_eq!(terminal.top_toolbar.layout_menu.layouts, ["Silver"]);
+        assert!(
+            storage.get(StoreKind::Layouts, "Silver").is_some(),
+            "the stored layout is renamed"
+        );
+        assert!(
+            storage.get(StoreKind::Layouts, "Gold").is_none(),
+            "the old name is gone"
+        );
+        assert_eq!(terminal.layouts.tabs[1].layout.as_deref(), Some("Silver"));
+        assert!(
+            terminal.layouts.tabs[2].start,
+            "the card renamed nothing on the start page"
+        );
     }
 }

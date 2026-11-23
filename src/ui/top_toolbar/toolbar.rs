@@ -1639,10 +1639,16 @@ mod tests {
                     expected,
                     TopToolbarAction::Layout(LayoutAction::Rename(_, _) | LayoutAction::SaveAs(_))
                 ) {
+                    // Save layout as edits inside the menu; Rename opens TradingView's dialog.
+                    let inline = matches!(
+                        expected,
+                        TopToolbarAction::Layout(LayoutAction::SaveAs(_))
+                    );
+                    let button = if inline { "Apply" } else { "Rename" };
                     let (_, _, labels) = frame(vec![]);
                     assert!(
-                        labels.iter().any(|(text, _)| text == "Apply"),
-                        "editing must keep the popup open"
+                        labels.iter().any(|(text, _)| text == button),
+                        "the name editor keeps its dialog open: {labels:?}"
                     );
                     let key = |key, modifiers| Event::Key {
                         key,

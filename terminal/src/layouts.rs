@@ -760,6 +760,7 @@ impl Terminal {
         let mut rects: Vec<egui::Rect> = Vec::new();
         let mut drag = self.layouts.drag;
         let mut drop = None;
+        let mut dragged: Option<(egui::WidgetText, f32)> = None;
         // TradingView's window tabs: always on screen, the layout on show filled as the panel
         // below it, the others on the strip colour, each with its close cross.
         egui::Panel::top("layout_tabs")
@@ -885,6 +886,10 @@ impl Terminal {
                             }
                             egui::WidgetText::from(job)
                         };
+                        // The dragged tab is drawn again under the pointer, so it keeps its text.
+                        if Some(index) == drag {
+                            dragged = Some((label.clone(), width));
+                        }
                         ui.scope_builder(
                             egui::UiBuilder::new()
                                 .max_rect(title)
@@ -935,6 +940,42 @@ impl Terminal {
                         .on_hover_text(&new_hint)
                         .clicked();
                 });
+                // The dragged tab floats under the pointer, as it does in TradingView.
+                if let (Some((label, width)), Some(pointer)) = (
+                    &dragged,
+                    ui.ctx().input(|input| input.pointer.interact_pos()),
+                ) && let Some(first) = rects.first()
+                {
+                    let lift = egui::Rect::from_min_size(
+                        egui::pos2(pointer.x - width * 0.5, first.top()),
+                        egui::vec2(*width, TAB_STRIP_HEIGHT),
+                    );
+                    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::unique("layout_tab_drag"),
+                    ));
+                    painter.rect_filled(lift, 4.0, self.theme.ui.panel_bg_floating);
+                    painter.rect_stroke(
+                        lift,
+                        4.0,
+                        egui::Stroke::new(1.0, self.theme.ui.border_control),
+                        egui::StrokeKind::Inside,
+                    );
+                    let galley = label.clone().into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Truncate),
+                        width - 16.0,
+                        egui::TextStyle::Body,
+                    );
+                    painter.galley(
+                        egui::pos2(
+                            lift.left() + 8.0,
+                            lift.center().y - galley.size().y * 0.5,
+                        ),
+                        galley,
+                        self.theme.ui.text,
+                    );
+                }
                 // A dragged tab leaves an accent line where it will land, and moves there on
                 // release.
                 if let Some(from) = drag {
@@ -956,14 +997,20 @@ impl Terminal {
                             Some(rect) => rect.left(),
                             None => rects.last().map_or(first.right(), |rect| rect.right()),
                         };
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_size(
-                                egui::pos2(x - 1.0, first.top() + 3.0),
-                                egui::vec2(2.0, TAB_STRIP_HEIGHT - 6.0),
-                            ),
-                            0.0,
-                            self.theme.ui.accent,
-                        );
+                        // Above the floating tab, which is drawn first on the same layer.
+                        ui.ctx()
+                            .layer_painter(egui::LayerId::new(
+                                egui::Order::Foreground,
+                                egui::Id::unique("layout_tab_drag"),
+                            ))
+                            .rect_filled(
+                                egui::Rect::from_min_size(
+                                    egui::pos2(x - 1.0, first.top() + 3.0),
+                                    egui::vec2(2.0, TAB_STRIP_HEIGHT - 6.0),
+                                ),
+                                0.0,
+                                self.theme.ui.accent,
+                            );
                     }
                 }
             });

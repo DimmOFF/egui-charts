@@ -18,6 +18,7 @@ use crate::ui::top_toolbar::components::settings_menu::{
     actions::SettingsAction, config::SettingsDialogConfig, types::SettingsTab,
 };
 use crate::ui_kit::ColorPickerState;
+use crate::ui_kit::buttons::{Button, ButtonSize, IconButton};
 use crate::ui_kit::dialog::DialogFooter;
 use crate::ui_kit::modal::Modal;
 use crate::ui_kit::sidebar_layout::{SidebarLayout, SidebarTab};
@@ -287,6 +288,7 @@ impl SettingsDialog {
     /// Close the dialog.
     pub fn close(&mut self) {
         self.is_open = false;
+        self.save_name = None;
     }
 
     /// Read the display settings being edited.
@@ -300,6 +302,7 @@ impl SettingsDialog {
         let mut action = SettingsAction::None;
 
         if !self.is_open {
+            self.save_name = None;
             return action;
         }
 
@@ -367,6 +370,8 @@ impl SettingsDialog {
             self.is_open = false;
             action = SettingsAction::Cancel;
         }
+
+        action = self.draw_save_template_dialog(ctx, theme, action);
 
         if let SettingsAction::Apply(settings) = &mut action {
             let basic = &mut settings.chart_basic_styles;
@@ -693,38 +698,9 @@ impl SettingsDialog {
         &mut self,
         ui: &mut Ui,
         theme: &Theme,
-        mut action: SettingsAction,
+        action: SettingsAction,
     ) -> SettingsAction {
-        if let Some(name) = &mut self.save_name {
-            let label = ui.label(l10n::text(ui.ctx(), "Template name"));
-            ui.add(egui::TextEdit::singleline(name).desired_width(ui.available_width()))
-                .labelled_by(label.id);
-            let name = name.trim().to_owned();
-            let label = if self.templates.entries().contains_key(&name) {
-                "Replace"
-            } else {
-                "Save"
-            };
-            let save = ui
-                .add_enabled(
-                    self.templates.ready() && !name.is_empty(),
-                    egui::Button::new(l10n::text(ui.ctx(), label)),
-                )
-                .clicked();
-            let cancel = ui.button(l10n::text(ui.ctx(), "Cancel")).clicked();
-            if save {
-                match self.templates.save(&name, self.settings.clone()) {
-                    Ok(()) => {
-                        self.template_name = name.clone();
-                        action = SettingsAction::SaveTemplate(name);
-                        self.save_name = None;
-                    }
-                    Err(error) => self.templates.error = Some(error),
-                }
-            } else if cancel {
-                self.save_name = None;
-            }
-        } else if Self::template_menu_row(
+        if Self::template_menu_row(
             ui,
             theme,
             &l10n::text(ui.ctx(), "Save as..."),
@@ -733,8 +709,9 @@ impl SettingsDialog {
         )
         .0
         {
-            // The template loaded is the one to update, so its name is filled in for a replace.
-            self.save_name = Some(self.template_name.clone());
+            // The dialog takes over, as TradingView's does, with an empty name to type or pick.
+            self.save_name = Some(String::new());
+            self.template_menu_open = false;
         }
         if let Some(error) = &self.templates.error {
             ui.colored_label(ui.visuals().error_fg_color, l10n::text(ui.ctx(), error));
@@ -748,6 +725,133 @@ impl SettingsDialog {
         }
 
         action
+    }
+
+    /// TradingView's "Save template as": type a new name, or pick one already saved to replace it.
+    fn draw_save_template_dialog(
+        &mut self,
+        ctx: &Context,
+        theme: &Theme,
+        mut action: SettingsAction,
+    ) -> SettingsAction {
+        let Some(mut name) = self.save_name.take() else {
+            return action;
+        };
+        let names: Vec<String> = self.templates.entries().keys().cloned().collect();
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        Modal::new("save_template", "Save template as")
+            .width(440.0)
+            .show(ctx, &mut open, |ui| {
+                ui.label(
+                    RichText::new(l10n::text(ui.ctx(), "Template name:"))
+                        .size(theme.text.small)
+                        .color(theme.ui.text_muted),
+                );
+                ui.add_space(theme.spacing.xs);
+                let width = ui.available_width();
+                let popup_id = ui.scope_id().with("template_names");
+                egui::Frame::new()
+                    .fill(theme.ui.panel_bg)
+                    .stroke(egui::Stroke::new(
+                        DESIGN_TOKENS.stroke.hairline,
+                        theme.ui.border_control,
+                    ))
+                    .corner_radius(theme.radius.md as u8)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let field = ui.add_sized(
+                                Vec2::new((ui.available_width() - 28.0).max(0.0), 24.0),
+                                egui::TextEdit::singleline(&mut name).frame(egui::Frame::NONE),
+                            );
+                            // TradingView puts the cursor in the name field as the dialog opens.
+                            field.request_focus();
+                            let arrow = if egui::Popup::is_id_open(ui.ctx(), popup_id) {
+                                &embedded_icons::CHEVRON_UP
+                            } else {
+                                &embedded_icons::CHEVRON_DOWN
+                            };
+                            let arrow = IconButton::new(arrow).size(ButtonSize::SM).show(ui);
+                            egui::Popup::menu(&arrow)
+                                .id(popup_id)
+                                .width(width)
+                                .show(|ui| {
+                                    egui::ScrollArea::vertical()
+                                        .max_height(
+                                            DESIGN_TOKENS
+                                                .sizing
+                                                .settings_dialog
+                                                .template_menu_max_height,
+                                        )
+                                        .show(ui, |ui| {
+                                            if let Some(picked) =
+                                                Self::template_name_rows(ui, &names)
+                                            {
+                                                name = picked;
+                                            }
+                                        });
+                                });
+                        });
+                    });
+                if let Some(error) = &self.templates.error {
+                    ui.colored_label(theme.ui.error, l10n::text(ui.ctx(), error));
+                }
+                ui.add_space(theme.spacing.md);
+                let can_save = self.templates.ready() && !name.trim().is_empty();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    save = Button::new(l10n::text(ui.ctx(), "Save"))
+                        .primary()
+                        .enabled(can_save)
+                        .show(ui)
+                        .clicked()
+                        || (can_save && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+                    cancel = Button::new(l10n::text(ui.ctx(), "Cancel"))
+                        .ghost()
+                        .show(ui)
+                        .clicked();
+                });
+            });
+
+        if save {
+            let name = name.trim().to_owned();
+            match self.save_template(&name) {
+                Some(saved) => action = saved,
+                // Keep the dialog and the typed name, so the error above it can be read.
+                None => self.save_name = Some(name),
+            }
+        } else if open && !cancel {
+            self.save_name = Some(name);
+        }
+        action
+    }
+
+    /// Saves the dialog's settings under `name`, replacing the template of that name if there is
+    /// one. Returns the action to report, or `None` when the store refused the write.
+    fn save_template(&mut self, name: &str) -> Option<SettingsAction> {
+        match self.templates.save(name, self.settings.clone()) {
+            Ok(()) => {
+                self.template_name = name.to_owned();
+                Some(SettingsAction::SaveTemplate(name.to_owned()))
+            }
+            Err(error) => {
+                self.templates.error = Some(error);
+                None
+            }
+        }
+    }
+
+    /// The saved names offered under the name field; returns the one clicked, if any.
+    fn template_name_rows(ui: &mut Ui, names: &[String]) -> Option<String> {
+        let mut picked = None;
+        for name in names {
+            if ui.selectable_label(false, name).clicked() {
+                picked = Some(name.clone());
+                ui.close();
+            }
+        }
+        picked
     }
 
     fn draw_template_list(
@@ -1486,7 +1590,7 @@ mod tests {
     }
 
     #[test]
-    fn save_as_prompts_for_a_name_without_saving_automatically() {
+    fn save_as_opens_the_template_dialog_with_an_empty_name() {
         let ctx = Context::default();
         let mut dialog = SettingsDialog::new();
         let mut frame = |events| {
@@ -1506,15 +1610,14 @@ mod tests {
                 }
                 _ => None,
             });
-            let prompt = output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Template name"));
             output.drop_without_applying_deltas();
             assert!(
                 matches!(action, SettingsAction::None),
-                "opening the name form must not save a template"
+                "opening the name dialog must not save a template"
             );
-            (save_as, prompt)
+            save_as
         };
-        let pos = frame(vec![]).0.unwrap();
+        let pos = frame(vec![]).unwrap();
         frame(vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
             frame(vec![egui::Event::PointerButton {
@@ -1524,7 +1627,11 @@ mod tests {
                 modifiers: Default::default(),
             }]);
         }
-        assert!(frame(vec![]).1);
+        assert_eq!(
+            dialog.save_name.as_deref(),
+            Some(""),
+            "an empty name to type"
+        );
     }
 
     #[test]
@@ -1578,7 +1685,7 @@ mod tests {
             crate::theme::apply_to_egui(&ctx, &theme);
             crate::icons::install_loader(&ctx);
             let result = std::cell::Cell::new((false, false));
-            let mut frame = |events| {
+            let frame = |events| {
                 let output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0))),
@@ -1634,54 +1741,98 @@ mod tests {
         }
     }
 
+    /// The settings dialog offers TradingView's "Save template as" dialog, with a name to type
+    /// and a way to pick one already saved.
     #[test]
-    fn save_as_offers_the_loaded_template_for_replacing_it() {
+    fn the_save_template_dialog_asks_for_a_name() {
         let ctx = Context::default();
+        let theme = Theme::light();
+        crate::theme::apply_to_egui(&ctx, &theme);
         let mut dialog = SettingsDialog::new();
-        dialog.template_name = "Loaded".into();
-        dialog
-            .templates
-            .save("Loaded", dialog.settings.clone())
-            .unwrap();
-        let mut frame = |events, label: &str| {
+        dialog.open(ChartSettingsState::default());
+        dialog.save_name = Some(String::new());
+        let mut shown = [false; 3];
+        for _ in 0..3 {
             let output = ctx.run_ui(
                 egui::RawInput {
-                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
                     ..Default::default()
                 },
                 |ui| {
-                    dialog.draw_save_as_button(ui, &Theme::light(), SettingsAction::None);
+                    dialog.show(ui.ctx(), &theme);
                 },
             );
+            for (shown, label) in
+                shown
+                    .iter_mut()
+                    .zip(["Save template as", "Template name:", "Cancel"])
+            {
+                *shown |= output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+                });
+            }
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            shown, [true; 3],
+            "the title, the name label and the actions"
+        );
+    }
+
+    #[test]
+    fn saving_a_template_under_an_existing_name_replaces_it() {
+        let mut dialog = SettingsDialog::new();
+        let mut saved = ChartSettingsState::default();
+        saved.margins.top_percent = 25.0;
+        dialog.templates.save("Loaded", saved).unwrap();
+        dialog.settings.margins.top_percent = 5.0;
+        let action = dialog.save_template("Loaded").expect("saved");
+        assert!(matches!(action, SettingsAction::SaveTemplate(ref name) if name == "Loaded"));
+        assert_eq!(dialog.template_name, "Loaded");
+        assert_eq!(
+            dialog.templates.entries()["Loaded"].margins.top_percent,
+            5.0,
+            "the named template takes the dialog's settings"
+        );
+    }
+
+    /// Picking a saved name in the dialog's list fills the field, so saving replaces that
+    /// template rather than creating another.
+    #[test]
+    fn the_save_template_dialog_picks_a_saved_name_from_its_list() {
+        let ctx = Context::default();
+        crate::theme::apply_to_egui(&ctx, &Theme::light());
+        let names = ["Black".to_owned(), "Blue".to_owned()];
+        let mut picked = None;
+        let mut frame = |events| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| picked = SettingsDialog::template_name_rows(ui, &names),
+            );
             let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == label => {
+                egui::Shape::Text(text) if text.galley.text() == "Blue" => {
                     Some(text.pos + text.galley.size() / 2.0)
                 }
                 _ => None,
             });
-            let replace = output.shapes.iter().any(|shape| {
-                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Replace")
-            });
             output.drop_without_applying_deltas();
-            (pos, replace)
+            pos
         };
-        let pos = frame(vec![], "Save as...").0.expect("Save as... shown");
-        frame(vec![egui::Event::PointerMoved(pos)], "Save as...");
+        let pos = frame(vec![]).expect("the saved names are listed");
+        frame(vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
-            frame(
-                vec![egui::Event::PointerButton {
-                    pos,
-                    pressed,
-                    button: egui::PointerButton::Primary,
-                    modifiers: Default::default(),
-                }],
-                "Save as...",
-            );
+            frame(vec![egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: Default::default(),
+            }]);
         }
-        let replace = frame(vec![], "Save as...").1;
-        drop(frame);
-        assert_eq!(dialog.save_name.as_deref(), Some("Loaded"));
-        assert!(replace, "Replace is offered");
+        assert_eq!(picked.as_deref(), Some("Blue"));
     }
 
     #[test]

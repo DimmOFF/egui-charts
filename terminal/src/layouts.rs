@@ -92,6 +92,8 @@ pub(super) struct State {
     tabs: Vec<Tab>,
     /// The tab on show.
     tab: usize,
+    /// The tab the pointer is dragging along the strip, while it holds it.
+    drag: Option<usize>,
     /// Whether the open-layout chooser is open.
     chooser: bool,
     /// The name staged in the Create new layout dialog; `None` while the dialog is closed.
@@ -119,6 +121,7 @@ impl Default for State {
         Self {
             tabs: Vec::new(),
             tab: 0,
+            drag: None,
             chooser: false,
             creating: None,
             grid_edits: 0,
@@ -753,6 +756,10 @@ impl Terminal {
         let muted = self.theme.ui.text_muted;
         let body = self.theme.text.body;
         let parts = self.layouts.title_parts.clone();
+        // The tab rects of this frame, so that a drop knows where the pointer left the tab.
+        let mut rects: Vec<egui::Rect> = Vec::new();
+        let mut drag = self.layouts.drag;
+        let mut drop = None;
         // TradingView's window tabs: always on screen, the layout on show filled as the panel
         // below it, the others on the strip colour, each with its close cross.
         egui::Panel::top("layout_tabs")
@@ -801,11 +808,15 @@ impl Terminal {
                         let click = ui.interact(
                             hit,
                             ui.scope_id().with(("layout_tab", tab.id)),
-                            egui::Sense::click(),
+                            egui::Sense::click_and_drag(),
                         );
+                        if click.drag_started() {
+                            drag = Some(index);
+                        }
+                        rects.push(rect);
                         let fill = if shown {
                             active
-                        } else if click.hovered() {
+                        } else if Some(index) == drag || click.hovered() {
                             self.theme.ui.btn_bg_hover
                         } else {
                             strip
@@ -924,7 +935,42 @@ impl Terminal {
                         .on_hover_text(&new_hint)
                         .clicked();
                 });
+                // A dragged tab leaves an accent line where it will land, and moves there on
+                // release.
+                if let Some(from) = drag {
+                    let placed = ui
+                        .ctx()
+                        .input(|input| input.pointer.interact_pos())
+                        .map_or(rects.len(), |pointer| {
+                            rects
+                                .iter()
+                                .position(|rect| pointer.x < rect.center().x)
+                                .unwrap_or(rects.len())
+                        });
+                    if ui.ctx().input(|input| input.pointer.any_released()) {
+                        drag = None;
+                        drop = Some((from, placed));
+                    } else if let Some(first) = rects.first() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        let x = match rects.get(placed) {
+                            Some(rect) => rect.left(),
+                            None => rects.last().map_or(first.right(), |rect| rect.right()),
+                        };
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(x - 1.0, first.top() + 3.0),
+                                egui::vec2(2.0, TAB_STRIP_HEIGHT - 6.0),
+                            ),
+                            0.0,
+                            self.theme.ui.accent,
+                        );
+                    }
+                }
             });
+        self.layouts.drag = drag;
+        if let Some((from, to)) = drop {
+            self.move_layout(from, to);
+        }
         if customize {
             self.preferences_open_tabs();
         }
@@ -937,6 +983,34 @@ impl Terminal {
         if new {
             self.new_layout(None);
         }
+    }
+
+    /// Moves the tab `from` to the slot `to` of the strip, keeping the layout on show on show.
+    fn move_layout(&mut self, from: usize, to: usize) {
+        let count = self.layouts.tabs.len();
+        if from >= count {
+            return;
+        }
+        // The slot counts the tabs of the strip the pointer saw, the dragged one included.
+        let to = to
+            .min(count)
+            .saturating_sub(usize::from(to > from));
+        if to == from {
+            return;
+        }
+        let tab = self.layouts.tabs.remove(from);
+        self.layouts.tabs.insert(to, tab);
+        let active = self.layouts.tab;
+        self.layouts.tab = if active == from {
+            to
+        } else if from < active && to >= active {
+            active - 1
+        } else if from > active && to <= active {
+            active + 1
+        } else {
+            active
+        };
+        self.layouts.grid_edits = self.layouts.grid_edits.wrapping_add(1);
     }
 
     /// Shows the layout in tab `index`, parking the one on show in its tab.
@@ -2242,6 +2316,48 @@ mod tests {
             2,
             "the new tab keeps its place"
         );
+    }
+
+    /// A tab dragged along the strip takes the slot it is dropped in, and the layout on show
+    /// stays on show.
+    #[test]
+    fn a_dragged_tab_takes_the_slot_it_is_dropped_in() {
+        let storage = Arc::new(MemoryStorage::default());
+        let mut terminal = new_terminal(&storage);
+        settle(&mut terminal);
+        layout(&mut terminal, LayoutAction::SaveAs("Second".into()));
+        layout(&mut terminal, LayoutAction::SaveAs("Third".into()));
+        let names = |terminal: &Terminal| {
+            terminal
+                .layouts
+                .tabs
+                .iter()
+                .map(|tab| tab.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let first = names(&terminal)[0].clone();
+        assert_eq!(names(&terminal), vec![first.clone(), "Second".into(), "Third".into()]);
+        // Dropped before the first tab, the dragged one takes its slot and stays on show.
+        terminal.move_layout(2, 0);
+        assert_eq!(
+            names(&terminal),
+            vec!["Third".to_owned(), first.clone(), "Second".to_owned()]
+        );
+        assert_eq!(terminal.layouts.tab, 0, "the dragged layout is on show");
+        // A tab dragged in front of the one on show leaves that one on show, a slot later.
+        terminal.move_layout(2, 0);
+        assert_eq!(
+            names(&terminal),
+            vec!["Second".to_owned(), "Third".to_owned(), first.clone()]
+        );
+        assert_eq!(terminal.layouts.tab, 1, "the shown layout kept its tab");
+        // A drop where the tab already is changes nothing.
+        terminal.move_layout(1, 1);
+        assert_eq!(
+            names(&terminal),
+            vec!["Second".to_owned(), "Third".to_owned(), first]
+        );
+        assert_eq!(terminal.layouts.tab, 1);
     }
 
     #[test]

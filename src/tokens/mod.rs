@@ -146,7 +146,7 @@ pub static DESIGN_TOKENS: DesignTokens = DesignTokens {
             button_gap: 8.0,
             small_dropdown_width: 80.0,
             template_button_width: 100.0,
-            template_menu_width: 180.0,
+            template_menu_width: 260.0,
             template_menu_max_height: 300.0,
             indicator_width: 3.0,
             indicator_offset: 4.0,

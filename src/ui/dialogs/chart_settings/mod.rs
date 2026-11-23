@@ -18,7 +18,6 @@ use crate::ui::top_toolbar::components::settings_menu::{
     actions::SettingsAction, config::SettingsDialogConfig, types::SettingsTab,
 };
 use crate::ui_kit::ColorPickerState;
-use crate::ui_kit::buttons::{ButtonSize, IconButton};
 use crate::ui_kit::dialog::DialogFooter;
 use crate::ui_kit::modal::Modal;
 use crate::ui_kit::sidebar_layout::{SidebarLayout, SidebarTab};
@@ -596,14 +595,106 @@ impl SettingsDialog {
         theme: &Theme,
         mut action: SettingsAction,
     ) -> SettingsAction {
-        // TradingView's order: the defaults, saving, then the templates themselves.
-        self.draw_reset_button(ui, theme);
-        action = self.draw_save_as_button(ui, action);
+        // TradingView's order and look: the defaults, saving, a rule, then the templates.
+        if Self::template_menu_row(
+            ui,
+            theme,
+            &l10n::text(ui.ctx(), "Apply defaults"),
+            false,
+            true,
+        )
+        .0
+        {
+            self.reset_to_defaults(theme);
+        }
+        action = self.draw_save_as_button(ui, theme, action);
         ui.separator();
         self.draw_template_list(ui, theme, action)
     }
 
-    fn draw_save_as_button(&mut self, ui: &mut Ui, mut action: SettingsAction) -> SettingsAction {
+    /// One row of the template menu, flat as TradingView draws them: no frame, a fill only under
+    /// the pointer. A template row carries its delete at the right edge. Returns whether the row
+    /// or only its delete was clicked.
+    fn template_menu_row(
+        ui: &mut Ui,
+        theme: &Theme,
+        label: &str,
+        delete: bool,
+        enabled: bool,
+    ) -> (bool, bool) {
+        let padding = DESIGN_TOKENS.sizing.context_menu.item_padding_h;
+        let height = DESIGN_TOKENS.sizing.context_menu.item_height;
+        // Menu rows sit flush, without the spacing between widgets.
+        let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+        let (rect, response) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), height),
+            if enabled {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        ui.spacing_mut().item_spacing.y = spacing;
+        if enabled && response.hovered() {
+            ui.painter()
+                .rect_filled(rect, theme.radius.sm as u8, theme.ui.btn_bg_hover);
+        }
+        let icon = 16.0;
+        let icon_rect = delete.then(|| {
+            egui::Rect::from_center_size(
+                egui::pos2(rect.right() - padding - icon * 0.5, rect.center().y),
+                Vec2::splat(icon + 8.0),
+            )
+        });
+        let right = icon_rect.map_or(rect.right() - padding, |icon| icon.left() - 4.0);
+        let text = egui::WidgetText::from(
+            RichText::new(label)
+                .size(theme.text.body)
+                .color(theme.ui.text),
+        );
+        let galley = text.into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (right - rect.left() - padding).max(0.0),
+            egui::TextStyle::Body,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                rect.left() + padding,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            theme.ui.text,
+        );
+        let pointer = ui
+            .ctx()
+            .input(|input| input.pointer.interact_pos())
+            .unwrap_or(rect.min);
+        let over_icon = icon_rect.is_some_and(|icon| icon.contains(pointer));
+        if let Some(icon_rect) = icon_rect {
+            let tint = if over_icon && enabled {
+                theme.ui.text
+            } else {
+                theme.ui.text_muted
+            };
+            embedded_icons::TRASH
+                .as_image_tinted(Vec2::splat(icon), tint)
+                .paint_at(
+                    ui,
+                    egui::Rect::from_center_size(icon_rect.center(), Vec2::splat(icon)),
+                );
+        }
+        crate::styles::focus::draw_focus_ring(ui, &response, theme.radius.sm as u8);
+        let clicked = enabled && response.clicked();
+        (clicked && !over_icon, clicked && over_icon)
+    }
+
+    fn draw_save_as_button(
+        &mut self,
+        ui: &mut Ui,
+        theme: &Theme,
+        mut action: SettingsAction,
+    ) -> SettingsAction {
         if let Some(name) = &mut self.save_name {
             let label = ui.label(l10n::text(ui.ctx(), "Template name"));
             ui.add(egui::TextEdit::singleline(name).desired_width(ui.available_width()))
@@ -633,11 +724,14 @@ impl SettingsDialog {
             } else if cancel {
                 self.save_name = None;
             }
-        } else if ui
-            .button(
-                RichText::new(l10n::text(ui.ctx(), "Save as...")).size(ui.active_theme().text.body),
-            )
-            .clicked()
+        } else if Self::template_menu_row(
+            ui,
+            theme,
+            &l10n::text(ui.ctx(), "Save as..."),
+            false,
+            self.templates.ready(),
+        )
+        .0
         {
             // The template loaded is the one to update, so its name is filled in for a replace.
             self.save_name = Some(self.template_name.clone());
@@ -685,39 +779,15 @@ impl SettingsDialog {
         name: String,
         mut action: SettingsAction,
     ) -> SettingsAction {
-        let is_sel = self.template_name == name;
-        let text = if is_sel {
-            RichText::new(l10n::text(ui.ctx(), &name))
-                .size(theme.text.body)
-                .color(theme.ui.text)
-        } else {
-            RichText::new(l10n::text(ui.ctx(), &name)).size(theme.text.body)
-        };
-        let ready = self.templates.ready();
-        let delete_hint = l10n::format_text(ui.ctx(), "Delete {name}", &[("name", name.clone())]);
-        // The row reads as the template, with its delete at the right edge as in TradingView.
-        let (load, delete) = ui
-            .horizontal(|ui| {
-                let icon = DESIGN_TOKENS.sizing.button_sm + ui.spacing().item_spacing.x;
-                let width = (ui.available_width() - icon).max(0.0);
-                let load = ui
-                    .add_enabled(
-                        ready,
-                        egui::Button::new(text)
-                            .truncate()
-                            .min_size(Vec2::new(width, 0.0)),
-                    )
-                    .on_hover_text(&name);
-                let delete = IconButton::new(&embedded_icons::TRASH)
-                    .size(ButtonSize::SM)
-                    .tooltip(delete_hint)
-                    .enabled(ready)
-                    .show(ui);
-                (load, delete)
-            })
-            .inner;
+        let (load, delete) = Self::template_menu_row(
+            ui,
+            theme,
+            &l10n::text(ui.ctx(), &name),
+            true,
+            self.templates.ready(),
+        );
 
-        if load.clicked() {
+        if load {
             if let Some(template) = self.templates.entries().get(&name) {
                 let kind = self.settings.chart_type;
                 let params = template
@@ -792,7 +862,7 @@ impl SettingsDialog {
             }
             self.template_menu_open = false;
         }
-        if delete.clicked() {
+        if delete {
             match self.templates.delete(&name) {
                 Ok(()) => {
                     if self.template_name == name {
@@ -813,46 +883,50 @@ impl SettingsDialog {
             )
             .clicked()
         {
-            self.settings = ChartSettingsState {
-                chart_type: self.settings.chart_type,
-                chart_type_params: Some(Default::default()),
-                price_source: Some(Default::default()),
-                show_session_breaks: Some(false),
-                ..Default::default()
-            };
-            // What a new chart holds, where the default settings hold no choice.
-            self.settings.scales_appearance.font_family = Some(Default::default());
-            self.settings.scales_and_lines.price_line_source = Some(Default::default());
-            self.settings.scales_and_lines.thousands_sep =
-                Some(crate::widget::settings::ThousandsSeparator::Comma);
-            let palette = crate::config::ChartConfig::default().with_theme(theme);
-            // The default styles of the chart types hold the dark preset's candle colours.
-            let params = self.settings.chart_type_params.get_or_insert_default();
-            crate::widget::palette::follow_candle_colors(
-                &mut params.styles,
-                &[crate::config::ChartConfig::default()],
-                &palette,
-            );
-            self.settings.candle_colors =
-                crate::widget::settings::CandleColorConfig::from_theme(theme);
-            self.settings.scales_appearance.text_color = theme.chart.axis_text;
-            self.settings.grid_lines.horizontal_color = theme.chart.grid_line;
-            self.settings.grid_lines.vertical_color = theme.chart.grid_line;
-            // What a new chart holds: the colour follows the theme until one is chosen.
-            self.settings.crosshair.color = Color32::PLACEHOLDER;
-            self.settings.watermark.color = palette.watermark_color;
-            if matches!(
-                self.settings.chart_type,
-                crate::model::ChartType::Heikin
-                    | crate::model::ChartType::HollowCandles
-                    | crate::model::ChartType::VolumeCandles
-            ) {
-                self.settings.candle_colors.show_border = true;
-            }
-            self.template_name.clear();
-            self.update_color_pickers_from_settings();
-            self.template_menu_open = false;
+            self.reset_to_defaults(theme);
         }
+    }
+
+    /// What a new chart holds, for the settings a template leaves unset.
+    fn reset_to_defaults(&mut self, theme: &Theme) {
+        self.settings = ChartSettingsState {
+            chart_type: self.settings.chart_type,
+            chart_type_params: Some(Default::default()),
+            price_source: Some(Default::default()),
+            show_session_breaks: Some(false),
+            ..Default::default()
+        };
+        // What a new chart holds, where the default settings hold no choice.
+        self.settings.scales_appearance.font_family = Some(Default::default());
+        self.settings.scales_and_lines.price_line_source = Some(Default::default());
+        self.settings.scales_and_lines.thousands_sep =
+            Some(crate::widget::settings::ThousandsSeparator::Comma);
+        let palette = crate::config::ChartConfig::default().with_theme(theme);
+        // The default styles of the chart types hold the dark preset's candle colours.
+        let params = self.settings.chart_type_params.get_or_insert_default();
+        crate::widget::palette::follow_candle_colors(
+            &mut params.styles,
+            &[crate::config::ChartConfig::default()],
+            &palette,
+        );
+        self.settings.candle_colors = crate::widget::settings::CandleColorConfig::from_theme(theme);
+        self.settings.scales_appearance.text_color = theme.chart.axis_text;
+        self.settings.grid_lines.horizontal_color = theme.chart.grid_line;
+        self.settings.grid_lines.vertical_color = theme.chart.grid_line;
+        // What a new chart holds: the colour follows the theme until one is chosen.
+        self.settings.crosshair.color = Color32::PLACEHOLDER;
+        self.settings.watermark.color = palette.watermark_color;
+        if matches!(
+            self.settings.chart_type,
+            crate::model::ChartType::Heikin
+                | crate::model::ChartType::HollowCandles
+                | crate::model::ChartType::VolumeCandles
+        ) {
+            self.settings.candle_colors.show_border = true;
+        }
+        self.template_name.clear();
+        self.update_color_pickers_from_settings();
+        self.template_menu_open = false;
     }
 
     fn handle_template_menu_close(&mut self, ui: &Ui, template_btn: &Response, menu_rect: Rect) {
@@ -1423,7 +1497,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    action = dialog.draw_save_as_button(ui, SettingsAction::None);
+                    action = dialog.draw_save_as_button(ui, &Theme::light(), SettingsAction::None);
                 },
             );
             let save_as = output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -1494,6 +1568,72 @@ mod tests {
         output.drop_without_applying_deltas();
     }
 
+    /// A template row picks the template anywhere but on its delete, which sits at the right
+    /// edge as TradingView draws it.
+    #[test]
+    fn a_template_row_deletes_only_on_the_trash_at_its_right() {
+        let theme = Theme::light();
+        for delete in [false, true] {
+            let ctx = Context::default();
+            crate::theme::apply_to_egui(&ctx, &theme);
+            crate::icons::install_loader(&ctx);
+            let result = std::cell::Cell::new((false, false));
+            let mut frame = |events| {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.set_width(260.0);
+                            result.set(SettingsDialog::template_menu_row(
+                                ui, &theme, "Blue", true, true,
+                            ));
+                        });
+                    },
+                );
+                // The trash paints as its own small rectangle; the panel behind fills the screen.
+                let trash = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.rect.width() < 100.0 => {
+                        Some(rect.rect.center())
+                    }
+                    _ => None,
+                });
+                let name = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Blue" => {
+                        Some(text.pos + text.galley.size() / 2.0)
+                    }
+                    _ => None,
+                });
+                output.drop_without_applying_deltas();
+                (trash, name)
+            };
+            let (trash, name) = frame(vec![]);
+            let (trash, name) = (
+                trash.expect("the trash at the right"),
+                name.expect("the template name"),
+            );
+            assert!(name.x < trash.x, "the delete sits right of the name");
+            let pos = if delete { trash } else { name };
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                result.set((false, false));
+                frame(vec![egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Default::default(),
+                }]);
+            }
+            assert_eq!(
+                result.get(),
+                if delete { (false, true) } else { (true, false) }
+            );
+        }
+    }
+
     #[test]
     fn save_as_offers_the_loaded_template_for_replacing_it() {
         let ctx = Context::default();
@@ -1510,7 +1650,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    dialog.draw_save_as_button(ui, SettingsAction::None);
+                    dialog.draw_save_as_button(ui, &Theme::light(), SettingsAction::None);
                 },
             );
             let pos = output.shapes.iter().find_map(|shape| match &shape.shape {

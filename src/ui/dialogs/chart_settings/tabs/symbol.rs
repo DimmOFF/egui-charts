@@ -517,7 +517,7 @@ mod tests {
                 (ChartType::Heikin, "Wick"),
                 (ChartType::Heikin, "Color bars based on previous close"),
                 (ChartType::Heikin, "Use original prices on scale"),
-                (ChartType::Heikin, "Reset to defaults"),
+                (ChartType::Heikin, "Apply defaults"),
                 (ChartType::VolumeCandles, "Body"),
                 (ChartType::VolumeCandles, "Borders"),
                 (ChartType::VolumeCandles, "Wick"),
@@ -525,7 +525,7 @@ mod tests {
                     ChartType::VolumeCandles,
                     "Color bars based on previous close",
                 ),
-                (ChartType::VolumeCandles, "Reset to defaults"),
+                (ChartType::VolumeCandles, "Apply defaults"),
             ] {
                 for accept in [false, true] {
                     let ctx = Context::default();
@@ -544,7 +544,7 @@ mod tests {
                     // A border in the colour of an opaque body paints nothing.
                     params.styles.heikin.border_up = egui::Color32::from_rgb(3, 4, 102);
                     params.styles.volume_candles.border_up = egui::Color32::from_rgb(3, 4, 102);
-                    if label == "Reset to defaults" {
+                    if label == "Apply defaults" {
                         params.styles.heikin.body_visible = false;
                         params.styles.heikin.border_visible = false;
                         params.styles.heikin.wick_visible = false;
@@ -616,7 +616,7 @@ mod tests {
                                 expected.color_by_previous_close = kind == ChartType::Candles;
                             }
                             "Use original prices on scale" => {}
-                            "Reset to defaults" => {
+                            "Apply defaults" => {
                                 expected = crate::widget::settings::CandleColorConfig {
                                     show_border: true,
                                     ..Default::default()
@@ -645,7 +645,7 @@ mod tests {
                         chart.chart_type_params().styles.heikin.real_price_only,
                         match label {
                             "Use original prices on scale" => accept,
-                            "Reset to defaults" => !accept,
+                            "Apply defaults" => !accept,
                             _ => false,
                         }
                     );
@@ -704,7 +704,7 @@ mod tests {
                 s.high_to_close_fill_visible = false
             }),
             ("Close to low fill", |s| s.close_to_low_fill_visible = false),
-            ("Reset to defaults", |s| *s = HlcAreaStyle::default()),
+            ("Apply defaults", |s| *s = HlcAreaStyle::default()),
         ];
         for theme in [Theme::light(), Theme::dark()] {
             for (label, edit) in cases {
@@ -986,7 +986,7 @@ mod tests {
     }
 
     /// Pointer edits of each high-low control reach the painter only after acceptance, and
-    /// Reset to defaults restores the single colour with its labels.
+    /// Apply defaults restores the single colour with its labels.
     #[test]
     fn high_low_dialog_edits_reach_the_painter_only_when_accepted() {
         use crate::model::{ChartTypeParams, HighLowStyle};
@@ -1059,7 +1059,7 @@ mod tests {
                             harness.run();
                             harness.get_by_role_and_label(Role::Button, "12").click();
                         }
-                        _ => harness.get_by_label("Reset to defaults").click(),
+                        _ => harness.get_by_label("Apply defaults").click(),
                     }
                     harness.run();
                     harness

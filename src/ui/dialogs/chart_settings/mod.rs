@@ -18,6 +18,7 @@ use crate::ui::top_toolbar::components::settings_menu::{
     actions::SettingsAction, config::SettingsDialogConfig, types::SettingsTab,
 };
 use crate::ui_kit::ColorPickerState;
+use crate::ui_kit::buttons::{ButtonSize, IconButton};
 use crate::ui_kit::dialog::DialogFooter;
 use crate::ui_kit::modal::Modal;
 use crate::ui_kit::sidebar_layout::{SidebarLayout, SidebarTab};
@@ -181,7 +182,7 @@ impl SettingsDialog {
         self.apply_to_all = offered;
     }
 
-    /// Shows or hides `control`: Templates (the template button and menu; Reset to defaults
+    /// Shows or hides `control`: Templates (the template button and menu; Apply defaults
     /// then takes the button's place). The dialog ignores the other controls.
     pub fn set_control_visible(&mut self, control: Control, visible: bool) {
         crate::ui::app_state::set_control_visible(&mut self.hidden, control, visible);
@@ -595,13 +596,11 @@ impl SettingsDialog {
         theme: &Theme,
         mut action: SettingsAction,
     ) -> SettingsAction {
-        action = self.draw_save_as_button(ui, action);
-        action = self.draw_update_current_button(ui, action);
-        ui.separator();
-        action = self.draw_template_list(ui, theme, action);
-        ui.separator();
+        // TradingView's order: the defaults, saving, then the templates themselves.
         self.draw_reset_button(ui, theme);
-        action
+        action = self.draw_save_as_button(ui, action);
+        ui.separator();
+        self.draw_template_list(ui, theme, action)
     }
 
     fn draw_save_as_button(&mut self, ui: &mut Ui, mut action: SettingsAction) -> SettingsAction {
@@ -640,7 +639,8 @@ impl SettingsDialog {
             )
             .clicked()
         {
-            self.save_name = Some(String::new());
+            // The template loaded is the one to update, so its name is filled in for a replace.
+            self.save_name = Some(self.template_name.clone());
         }
         if let Some(error) = &self.templates.error {
             ui.colored_label(ui.visuals().error_fg_color, l10n::text(ui.ctx(), error));
@@ -653,33 +653,6 @@ impl SettingsDialog {
             }
         }
 
-        action
-    }
-
-    fn draw_update_current_button(
-        &mut self,
-        ui: &mut Ui,
-        mut action: SettingsAction,
-    ) -> SettingsAction {
-        if !self.template_name.is_empty()
-            && ui
-                .add_enabled(
-                    self.templates.ready(),
-                    egui::Button::new(
-                        RichText::new(l10n::text(ui.ctx(), "Update current"))
-                            .size(ui.active_theme().text.body),
-                    ),
-                )
-                .clicked()
-        {
-            match self
-                .templates
-                .save(&self.template_name, self.settings.clone())
-            {
-                Ok(()) => action = SettingsAction::SaveTemplate(self.template_name.clone()),
-                Err(error) => self.templates.error = Some(error),
-            }
-        }
         action
     }
 
@@ -720,12 +693,31 @@ impl SettingsDialog {
         } else {
             RichText::new(l10n::text(ui.ctx(), &name)).size(theme.text.body)
         };
+        let ready = self.templates.ready();
+        let delete_hint = l10n::format_text(ui.ctx(), "Delete {name}", &[("name", name.clone())]);
+        // The row reads as the template, with its delete at the right edge as in TradingView.
+        let (load, delete) = ui
+            .horizontal(|ui| {
+                let icon = DESIGN_TOKENS.sizing.button_sm + ui.spacing().item_spacing.x;
+                let width = (ui.available_width() - icon).max(0.0);
+                let load = ui
+                    .add_enabled(
+                        ready,
+                        egui::Button::new(text)
+                            .truncate()
+                            .min_size(Vec2::new(width, 0.0)),
+                    )
+                    .on_hover_text(&name);
+                let delete = IconButton::new(&embedded_icons::TRASH)
+                    .size(ButtonSize::SM)
+                    .tooltip(delete_hint)
+                    .enabled(ready)
+                    .show(ui);
+                (load, delete)
+            })
+            .inner;
 
-        if ui
-            .add_enabled(self.templates.ready(), egui::Button::new(text).truncate())
-            .on_hover_text(l10n::text(ui.ctx(), &name))
-            .clicked()
-        {
+        if load.clicked() {
             if let Some(template) = self.templates.entries().get(&name) {
                 let kind = self.settings.chart_type;
                 let params = template
@@ -800,18 +792,7 @@ impl SettingsDialog {
             }
             self.template_menu_open = false;
         }
-        if ui
-            .add_enabled(
-                self.templates.ready(),
-                egui::Button::new(l10n::format_text(
-                    ui.ctx(),
-                    "Delete {name}",
-                    &[("name", name.to_string())],
-                ))
-                .truncate(),
-            )
-            .clicked()
-        {
+        if delete.clicked() {
             match self.templates.delete(&name) {
                 Ok(()) => {
                     if self.template_name == name {
@@ -827,7 +808,7 @@ impl SettingsDialog {
     fn draw_reset_button(&mut self, ui: &mut Ui, theme: &Theme) {
         if ui
             .button(
-                RichText::new(l10n::text(ui.ctx(), "Reset to defaults"))
+                RichText::new(l10n::text(ui.ctx(), "Apply defaults"))
                     .size(ui.active_theme().text.body),
             )
             .clicked()
@@ -951,9 +932,9 @@ mod tests {
                 };
                 let mut action = SettingsAction::None;
                 let buttons: &[&str] = if templates_visible {
-                    &["Template", "Reset to defaults", "Ok"]
+                    &["Template", "Apply defaults", "Ok"]
                 } else {
-                    &["Reset to defaults", "Ok"]
+                    &["Apply defaults", "Ok"]
                 };
                 for label in buttons {
                     frame(vec![], label);
@@ -1470,6 +1451,97 @@ mod tests {
             }]);
         }
         assert!(frame(vec![]).1);
+    }
+
+    #[test]
+    fn the_template_menu_lists_the_defaults_and_saving_above_the_templates() {
+        let ctx = Context::default();
+        let theme = Theme::light();
+        crate::theme::apply_to_egui(&ctx, &theme);
+        let mut dialog = SettingsDialog::new();
+        let settings = ChartSettingsState::default();
+        dialog.templates.save("Blue", settings.clone()).unwrap();
+        dialog.open(settings);
+        // The menu opens under the button once the dialog has laid it out.
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
+            ..Default::default()
+        };
+        let mut output = None;
+        for open in [false, false, true, true] {
+            dialog.template_menu_open = open;
+            let rendered = ctx.run_ui(input.clone(), |ui| {
+                let _ = dialog.show(ui.ctx(), &theme);
+            });
+            if let Some(previous) = output.replace(rendered) {
+                previous.drop_without_applying_deltas();
+            }
+        }
+        let output = output.expect("a frame");
+        let top = |label: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos.y),
+                _ => None,
+            })
+        };
+        let (defaults, save, blue) = (
+            top("Apply defaults").expect("Apply defaults"),
+            top("Save as...").expect("Save as..."),
+            top("Blue").expect("the saved template"),
+        );
+        assert!(defaults < save, "Apply defaults comes first");
+        assert!(save < blue, "saving comes before the templates");
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn save_as_offers_the_loaded_template_for_replacing_it() {
+        let ctx = Context::default();
+        let mut dialog = SettingsDialog::new();
+        dialog.template_name = "Loaded".into();
+        dialog
+            .templates
+            .save("Loaded", dialog.settings.clone())
+            .unwrap();
+        let mut frame = |events, label: &str| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    dialog.draw_save_as_button(ui, SettingsAction::None);
+                },
+            );
+            let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() / 2.0)
+                }
+                _ => None,
+            });
+            let replace = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Replace")
+            });
+            output.drop_without_applying_deltas();
+            (pos, replace)
+        };
+        let pos = frame(vec![], "Save as...").0.expect("Save as... shown");
+        frame(vec![egui::Event::PointerMoved(pos)], "Save as...");
+        for pressed in [true, false] {
+            frame(
+                vec![egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Default::default(),
+                }],
+                "Save as...",
+            );
+        }
+        let replace = frame(vec![], "Save as...").1;
+        drop(frame);
+        assert_eq!(dialog.save_name.as_deref(), Some("Loaded"));
+        assert!(replace, "Replace is offered");
     }
 
     #[test]

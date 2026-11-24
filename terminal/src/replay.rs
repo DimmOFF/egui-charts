@@ -7,13 +7,14 @@ use super::core::Direction;
 use super::layout::Region;
 use super::{Action, Terminal};
 use chrono::{DateTime, TimeDelta, Utc};
+use egui::{Color32, pos2};
 use egui_charts::services::UserSettings;
 use egui_charts::ui::floating_replay_control::{FloatingReplayControl, ReplayControlAction};
 use egui_charts::ui::replay::{
-    ReplayAction, ReplayController, ReplayStartAction, ReplayStartPicker,
+    ReplayAction, ReplayController, ReplayStartAction, ReplayStartPicker, paint_start_line,
 };
 use egui_charts::ui::top_toolbar::TopToolbarAction;
-use egui_charts::widget::{ChartEvent, SeriesId};
+use egui_charts::widget::{ChartEvent, ChartPointer, SeriesId};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -23,6 +24,8 @@ pub(super) struct State {
     start: ReplayStartPicker,
     /// Waiting for a click on a chart bar to choose the start.
     selecting: bool,
+    /// The chart's crosshair, which lasts while the pointer rests, as the cut line does.
+    hover: Option<ChartPointer>,
     /// The slot the history came from; a symbol or interval change stops the session.
     slot: usize,
 }
@@ -37,10 +40,14 @@ impl Terminal {
             return;
         }
         let ctx = ui.ctx().clone();
+        self.update_replay_hover();
         if self.replay.selecting
             && let Some(time) = self.replay_click()
         {
             self.start_replay(Some(time));
+        }
+        if self.replay.selecting {
+            self.paint_start(ui);
         }
         let start = self.replay.start.show(&ctx);
         if start != ReplayStartAction::None {
@@ -133,6 +140,53 @@ impl Terminal {
             } if *slot == self.active => pointer.time,
             _ => None,
         })
+    }
+
+    /// Keeps the chart's crosshair, which a resting pointer stops reporting.
+    fn update_replay_hover(&mut self) {
+        let moved = self
+            .chart_events
+            .iter()
+            .rev()
+            .find_map(|(slot, event)| match event {
+                ChartEvent::CrosshairMoved(pointer) if *slot == self.active => {
+                    Some(pointer.clone())
+                }
+                _ => None,
+            });
+        if let Some(pointer) = moved {
+            self.replay.hover = pointer;
+        }
+    }
+
+    /// Marks the cut the click would make, as the reference does: a line through the bar under
+    /// the pointer and the history after it muted.
+    fn paint_start(&self, ui: &egui::Ui) {
+        let Some(pointer) = &self.replay.hover else {
+            return;
+        };
+        let Some(time) = pointer.time else {
+            return;
+        };
+        let chart = self.chart();
+        let plot = chart.get_chart_mapping().rect;
+        if !plot.contains(pointer.pos) {
+            return;
+        }
+        let Some(x) = chart
+            .time_to_index(time)
+            .and_then(|index| chart.index_to_x(index))
+        else {
+            return;
+        };
+        let painter = ui.painter();
+        let shade = self.theme.chart.bg;
+        painter.rect_filled(
+            egui::Rect::from_min_max(pos2(x, plot.top()), plot.max),
+            0.0,
+            Color32::from_rgba_unmultiplied(shade.r(), shade.g(), shade.b(), 150),
+        );
+        paint_start_line(painter, plot, pos2(x, pointer.pos.y));
     }
 
     fn start_replay_index(&mut self, index: usize) {
@@ -244,6 +298,7 @@ impl Terminal {
         }
         self.replay.selecting = false;
         self.replay.start.is_open = false;
+        self.replay.hover = None;
         self.replay_active = false;
         self.replay.control.hide_control();
         self.request_repaint();
@@ -276,6 +331,7 @@ fn replay_action(action: ReplayControlAction) -> Option<ReplayAction> {
 mod tests {
     use super::super::test_support::{SIZE, TestFeed, click, frame};
     use super::*;
+    use egui::{Event, Pos2, RawInput, Rect, Shape, Vec2};
     use std::sync::Arc;
 
     /// The Replay button waits for a bar, cuts the history there and reveals one bar per step.
@@ -307,5 +363,63 @@ mod tests {
         frame(&mut terminal, SIZE, vec![]);
         assert!(!terminal.replay_active);
         assert_eq!(terminal.chart().bars(SeriesId::MAIN).len(), all);
+    }
+
+    /// Choosing a start marks the cut: a line through the hovered bar with the future muted.
+    #[test]
+    fn choosing_a_start_draws_the_cut_and_mutes_the_future() {
+        let mut terminal = Terminal::new(Arc::new(TestFeed)).with_symbol("BTCUSD");
+        for _ in 0..4 {
+            frame(&mut terminal, SIZE, vec![]);
+        }
+        terminal.run(Action::TopToolbar(TopToolbarAction::ToggleReplay));
+        frame(&mut terminal, SIZE, vec![]);
+        let plot = terminal.chart().get_chart_mapping().rect;
+        frame(&mut terminal, SIZE, vec![Event::PointerMoved(plot.center())]);
+        let shapes = shapes(&mut terminal, SIZE, vec![]);
+        let cut = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::LineSegment { points, stroke }
+                    if (points[0].x - points[1].x).abs() < 0.01
+                        && stroke.color == terminal.theme.ui.accent =>
+                {
+                    Some(points[0].x)
+                }
+                _ => None,
+            })
+            .expect("the cut line follows the pointer");
+        assert!(plot.left() <= cut && cut <= plot.right());
+        let bg = terminal.theme.chart.bg;
+        let veiled = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 150);
+        let rect = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(rect) if rect.fill == veiled => Some(rect.rect),
+                _ => None,
+            })
+            .expect("the future is muted");
+        assert!((rect.left() - cut).abs() < 0.5 && rect.right() == plot.right());
+    }
+
+    /// One frame's painted shapes.
+    fn shapes(terminal: &mut Terminal, size: Vec2, events: Vec<Event>) -> Vec<Shape> {
+        let ctx = terminal.ctx.clone().unwrap();
+        let mut raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(ctx.input(|input| input.time) + 0.1),
+            ..Default::default()
+        };
+        raw.events = events;
+        let output = ctx.run_ui(raw, |ui| {
+            terminal.show(ui);
+        });
+        let shapes = output
+            .shapes
+            .iter()
+            .map(|clipped| clipped.shape.clone())
+            .collect();
+        output.drop_without_applying_deltas();
+        shapes
     }
 }

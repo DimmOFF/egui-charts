@@ -984,6 +984,51 @@ mod tests {
         assert!(study.fills().is_empty());
     }
 
+    /// Styles saved from a script's run restore before the rebuilt study runs, and a run with
+    /// fewer plots takes the styles of the plots it no longer draws away.
+    #[test]
+    fn a_scripts_saved_plot_styles_survive_the_rebuild() {
+        use egui_charts::studies::{ConfiguredStudy, Indicator, StudyTemplate};
+
+        let mut study = ConfiguredStudy::new(Box::new(
+            PineStudy::new("indicator(\"T\")\nplot(close)\nplot(open)\nplot(high)\n").unwrap(),
+        ));
+        study.calculate(&bars(&[1.0, 2.0, 3.0]));
+        let saved = StudyTemplate::from_study(&study).settings;
+        assert_eq!(saved.plots.len(), 3);
+
+        // A layout rebuilds the study before it has run, so it draws no plots yet.
+        let mut rebuilt = ConfiguredStudy::new(Box::new(
+            PineStudy::new("indicator(\"T\")\nplot(close)\nplot(open)\nplot(high)\n").unwrap(),
+        ));
+        rebuilt
+            .apply_settings(&[], saved.clone())
+            .expect("styles of plots a script declares after its run restore");
+        assert_eq!(rebuilt.line_count(), 0);
+        assert_eq!(rebuilt.settings().plots.len(), 3);
+
+        let mut stale = saved.clone();
+        let extra = stale.plots[2];
+        stale.plots.push(extra);
+        let mut one = ConfiguredStudy::new(Box::new(
+            PineStudy::new("indicator(\"T\")\nplot(close)\n").unwrap(),
+        ));
+        one.calculate(&bars(&[1.0, 2.0]));
+        one.apply_settings(&[], stale).unwrap();
+        assert_eq!(one.settings().plots.len(), 1);
+
+        let mut nothing = ConfiguredStudy::new(Box::new(
+            PineStudy::new("indicator(\"T\")\nclose\n").unwrap(),
+        ));
+        nothing.apply_settings(&[], saved).unwrap();
+        assert_eq!(nothing.settings().plots.len(), 3, "kept before the run");
+        nothing.calculate(&bars(&[1.0, 2.0]));
+        assert!(
+            nothing.settings().plots.is_empty(),
+            "a run without plots drops their styles"
+        );
+    }
+
     #[test]
     fn a_wrong_input_type_is_rejected() {
         let mut study = PineStudy::new(TRIPLE_EMA).unwrap();

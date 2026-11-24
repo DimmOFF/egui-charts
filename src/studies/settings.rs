@@ -252,6 +252,11 @@ fn match_declared_styles(study: &dyn Indicator, settings: &mut StudySettings) {
         settings
             .untagged_plots
             .extend((had..plots).filter(|&line| !study.plot_tagged(line)));
+    } else if settings.plots.len() > plots && (plots > 0 || !study.values().is_empty()) {
+        // A run with fewer plots than the saved styles means the script no longer draws them.
+        settings.plots.truncate(plots);
+        settings.untagged_plots.retain(|&line| line < plots);
+        settings.price_line_plots.retain(|&line| line < plots);
     }
     settings.plot_variants.resize_with(plots, Vec::new);
     for (line, variants) in settings.plot_variants.iter_mut().enumerate() {
@@ -1477,11 +1482,23 @@ impl Indicator for ConfiguredStudy {
                 .map(|line| was(line).map_or(defaults.plots[line], |from| settings.plots[from]))
                 .collect();
         }
-        if settings.plots.len() != edited.line_count() {
-            return Err(super::StudyError::PlotCount {
-                expected: edited.line_count(),
-                found: settings.plots.len(),
-            });
+        // A script declares its plots only once it has run, so a style list saved from a run
+        // names plots a rebuilt study has yet to draw. They keep until that run says otherwise.
+        let plots = edited.line_count();
+        if settings.plots.len() != plots {
+            if !edited.study.script_editable() {
+                return Err(super::StudyError::PlotCount {
+                    expected: plots,
+                    found: settings.plots.len(),
+                });
+            }
+            if plots > settings.plots.len() {
+                settings
+                    .plots
+                    .extend((settings.plots.len()..plots).map(|line| edited.study.plot_style(line)));
+            } else if plots > 0 || !edited.values().is_empty() {
+                settings.plots.truncate(plots);
+            }
         }
         settings
             .untagged_plots

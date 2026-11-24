@@ -961,6 +961,26 @@ mod tests {
         assert_eq!(study.inputs()[0].default, InputValue::Integer(3));
     }
 
+    /// A script's band is one style row, and its switch takes the fill off the chart.
+    #[test]
+    fn a_script_band_is_a_style_row_that_turns_off() {
+        use egui_charts::studies::{ConfiguredStudy, Indicator};
+
+        let mut study = PineStudy::new(
+            "indicator(\"V\", overlay=true)\nshow = input(true, \"Show\")\n[v, u, l] = ta.vwap(hlc3, bar_index == 0, 1)\nshown = show ? display.all : display.none\nupper = plot(u)\nlower = plot(l, display = shown)\nplot(v)\nfill(upper, lower, display = shown)\n",
+        )
+        .unwrap();
+        study.calculate(&bars(&[1.0, 2.0, 3.0]));
+        let mut study = ConfiguredStudy::new(Box::new(study));
+        let settings = study.settings();
+        assert_eq!(settings.fills.len(), 1);
+        assert!(!study.fills().is_empty());
+        let mut off = settings;
+        off.fills[0].visible = false;
+        study.apply_settings(&[], off).unwrap();
+        assert!(study.fills().is_empty());
+    }
+
     #[test]
     fn a_wrong_input_type_is_rejected() {
         let mut study = PineStudy::new(TRIPLE_EMA).unwrap();

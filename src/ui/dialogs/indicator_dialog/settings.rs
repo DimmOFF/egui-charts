@@ -790,9 +790,45 @@ impl IndicatorSettingsDialog {
                                         .accessible_name(l10n::text(ui.ctx(), "Fill colour"));
                                 });
                             }
+                            // A fill is its own style row, as TradingView lists `Bands Fill #1`.
+                            if !edit.settings.fills.is_empty() {
+                                section_heading(ui, "Fills", first);
+                                first = false;
+                            }
+                            for (index, fill) in edit.settings.fills.iter_mut().enumerate() {
+                                ui.push_id(("fill", index), |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        checkbox(
+                                            ui,
+                                            &mut fill.visible,
+                                            l10n::format_text(
+                                                ui.ctx(),
+                                                "Bands Fill #{number}",
+                                                &[("number", (index + 1).to_string())],
+                                            ),
+                                        );
+                                        ui.color_edit_button_srgba(&mut fill.color)
+                                            .accessible_name(l10n::text(ui.ctx(), "Band colour"));
+                                        let mut separate = fill.inverted_color.is_some();
+                                        if checkbox(
+                                            ui,
+                                            &mut separate,
+                                            l10n::text(ui.ctx(), "Alternate below"),
+                                        )
+                                        .changed()
+                                        {
+                                            fill.inverted_color = separate.then_some(fill.color);
+                                        }
+                                        if let Some(color) = &mut fill.inverted_color {
+                                            ui.color_edit_button_srgba(color).accessible_name(
+                                                l10n::text(ui.ctx(), "Band colour below"),
+                                            );
+                                        }
+                                    });
+                                });
+                            }
                             let background = edit.settings.background.is_some()
                                 || edit.settings.background_visible
-                                || !edit.settings.fills.is_empty()
                                 || !edit.settings.gradients.is_empty();
                             if background {
                                 section_heading(ui, "Background", first);
@@ -821,38 +857,6 @@ impl IndicatorSettingsDialog {
                                         .accessible_name(l10n::text(ui.ctx(), "Pane tint colour"));
                                 }
                             });
-                            for (index, fill) in edit.settings.fills.iter_mut().enumerate() {
-                                ui.push_id(("fill", index), |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        checkbox(
-                                            ui,
-                                            &mut fill.visible,
-                                            l10n::format_text(
-                                                ui.ctx(),
-                                                "Band {number}",
-                                                &[("number", (index + 1).to_string())],
-                                            ),
-                                        );
-                                        ui.color_edit_button_srgba(&mut fill.color)
-                                            .accessible_name(l10n::text(ui.ctx(), "Band colour"));
-                                        let mut separate = fill.inverted_color.is_some();
-                                        if checkbox(
-                                            ui,
-                                            &mut separate,
-                                            l10n::text(ui.ctx(), "Alternate below"),
-                                        )
-                                        .changed()
-                                        {
-                                            fill.inverted_color = separate.then_some(fill.color);
-                                        }
-                                        if let Some(color) = &mut fill.inverted_color {
-                                            ui.color_edit_button_srgba(color).accessible_name(
-                                                l10n::text(ui.ctx(), "Band colour below"),
-                                            );
-                                        }
-                                    });
-                                });
-                            }
                             for (index, fill) in edit.settings.gradients.iter_mut().enumerate() {
                                 ui.push_id(("gradient", index), |ui| {
                                     ui.horizontal_wrapped(|ui| {
@@ -1214,9 +1218,9 @@ mod tests {
                 harness.run();
                 assert_eq!(harness.query_all_by_label("Latest value line").count(), 3);
                 // The narrow window scrolls the tail of the Style tab out of view.
-                harness.get_by_label("Band 1").scroll_to_me();
+                harness.get_by_label("Bands Fill #1").scroll_to_me();
                 harness.run();
-                harness.get_by_label("Band 1").click();
+                harness.get_by_label("Bands Fill #1").click();
                 harness.run();
                 harness.get_by_label(action).click();
                 harness.run();
@@ -1479,9 +1483,9 @@ mod tests {
                 if channel {
                     assert_eq!(harness.query_all_by_label("Latest value line").count(), 3);
                     // The fill switch keeps the chosen colour and opacity while hidden.
-                    harness.get_by_label("Band 1").click();
+                    harness.get_by_label("Bands Fill #1").click();
                     harness.run();
-                    harness.get_by_label("Band 1").click();
+                    harness.get_by_label("Bands Fill #1").click();
                     harness.run();
                 } else {
                     assert!(

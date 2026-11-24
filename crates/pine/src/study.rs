@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use egui::Color32;
 use egui_charts::drawings::{ChartPoint, Drawing, DrawingToolType, TextAnchor};
-use egui_charts::model::{Bar, Instrument, Timeframe};
+use egui_charts::model::{Bar, Instrument, PriceSource, Timeframe};
 use egui_charts::studies::{
     Indicator, IndicatorMarker, IndicatorValues, InputKind, InputValue, PlotType, StudyCandle,
-    StudyData, StudyDataRequest, StudyError, StudyFill, StudyInput, StudyTable,
+    StudyData, StudyDataRequest, StudyError, StudyFill, StudyInput, StudySource, StudyTable,
 };
 
 use crate::Script;
@@ -810,6 +810,16 @@ fn study_input(decl: &InputDecl) -> StudyInput {
         (crate::ast::InputKind::Symbol, _) => {
             (InputValue::Symbol(String::new()), InputKind::Symbol)
         }
+        // A source input is the price field its default names, fed by the chart's bars.
+        (crate::ast::InputKind::Source, default) => (
+            InputValue::Source(StudySource::Price(
+                default
+                    .text()
+                    .and_then(price_source)
+                    .unwrap_or(PriceSource::Close),
+            )),
+            InputKind::Source,
+        ),
         // An `input.session` is edited as its start and end times, and the study reads the text
         // Pine expects, `HHMM-HHMM`.
         (crate::ast::InputKind::Session, default) => (
@@ -836,7 +846,35 @@ fn study_input(decl: &InputDecl) -> StudyInput {
     input.inline = decl.inline.clone();
     input.tooltip = decl.tooltip.clone();
     input.hidden_in_status = decl.hidden;
+    input.active = decl.active.clone();
     input
+}
+
+/// The chart price field a Pine source name reads.
+fn price_source(name: &str) -> Option<PriceSource> {
+    Some(match name {
+        "open" => PriceSource::Open,
+        "high" => PriceSource::High,
+        "low" => PriceSource::Low,
+        "close" => PriceSource::Close,
+        "hl2" => PriceSource::HL2,
+        "hlc3" => PriceSource::HLC3,
+        "ohlc4" => PriceSource::OHLC4,
+        _ => return None,
+    })
+}
+
+/// The Pine name of a chart price field.
+fn price_source_name(source: PriceSource) -> &'static str {
+    match source {
+        PriceSource::Open => "open",
+        PriceSource::High => "high",
+        PriceSource::Low => "low",
+        PriceSource::Close => "close",
+        PriceSource::HL2 => "hl2",
+        PriceSource::HLC3 => "hlc3",
+        PriceSource::OHLC4 => "ohlc4",
+    }
 }
 
 /// The Pine value an edited input holds.
@@ -854,6 +892,10 @@ fn pine_value(decl: &InputDecl, value: &InputValue) -> Value {
                 .unwrap_or(Value::Na),
             _ => Value::Num(*index as f64),
         },
+        InputValue::Source(StudySource::Price(source)) => {
+            Value::Str(price_source_name(*source).into())
+        }
+        InputValue::Source(_) => Value::Na,
         InputValue::Timeframe(timeframe) => timeframe
             .map(|timeframe| Value::Str(timeframe.as_str().into_owned().into()))
             .unwrap_or(Value::Na),

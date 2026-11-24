@@ -430,6 +430,12 @@ impl IndicatorSettingsDialog {
                                 .iter()
                                 .map(|input| !forced(input) && input.is_shown(&self.inputs))
                                 .collect();
+                            // A Pine `active` input stays greyed while its boolean is off.
+                            let enabled: Vec<_> = self
+                                .inputs
+                                .iter()
+                                .map(|input| input.is_enabled(&self.inputs))
+                                .collect();
                             let mut section: Option<String> = None;
                             let mut first_section = true;
                             let mut at = 0;
@@ -478,20 +484,23 @@ impl IndicatorSettingsDialog {
                                                     l10n::text(ui.ctx(), &input.label),
                                                 );
                                             } else {
-                                                let label = (!input.label.is_empty()).then(|| {
-                                                    ui.label(l10n::text(ui.ctx(), &input.label)).id
+                                                let enabled = enabled[index];
+                                                ui.add_enabled_ui(enabled, |ui| {
+                                                    let label = (!input.label.is_empty()).then(|| {
+                                                        ui.label(l10n::text(ui.ctx(), &input.label)).id
+                                                    });
+                                                    let response =
+                                                        crate::ui::strategy_report::inputs::show_input_control(
+                                                            ui,
+                                                            input,
+                                                            &self.sources,
+                                                            &self.intervals,
+                                                            label,
+                                                        );
+                                                    if let Some(label) = label {
+                                                        response.labelled_by(label);
+                                                    }
                                                 });
-                                                let response =
-                                                    crate::ui::strategy_report::inputs::show_input_control(
-                                                        ui,
-                                                        input,
-                                                        &self.sources,
-                                                        &self.intervals,
-                                                        label,
-                                                    );
-                                                if let Some(label) = label {
-                                                    response.labelled_by(label);
-                                                }
                                             }
                                             if before != input.value
                                                 && let (
@@ -511,72 +520,82 @@ impl IndicatorSettingsDialog {
                                 } else {
                                     let input = &mut self.inputs[at];
                                     let before = input.value.clone();
-                                    ui.horizontal(|ui| {
-                                        if let (InputKind::Toggle, InputValue::Toggle(toggle)) =
-                                            (&input.kind, &mut input.value)
-                                        {
-                                            // A switch reads as its own row, not as a field.
-                                            checkbox(
-                                                ui,
-                                                toggle,
-                                                l10n::text(ui.ctx(), &input.label),
-                                            );
+                                    let enabled = enabled[at];
+                                    ui.add_enabled_ui(enabled, |ui| {
+                                        ui.horizontal(|ui| {
+                                            if let (
+                                                InputKind::Toggle,
+                                                InputValue::Toggle(toggle),
+                                            ) = (&input.kind, &mut input.value)
+                                            {
+                                                // A switch reads as its own row, not as a field.
+                                                checkbox(
+                                                    ui,
+                                                    toggle,
+                                                    l10n::text(ui.ctx(), &input.label),
+                                                );
+                                                if let Some(tooltip) = &input.tooltip {
+                                                    tooltip_mark(ui, tooltip);
+                                                }
+                                                return;
+                                            }
+                                            // Leave the fields a fixed part of the row, so a long
+                                            // title is shortened instead of pushing them out.
+                                            let fields =
+                                                crate::ui::strategy_report::inputs::control_width(
+                                                    &input.kind,
+                                                )
+                                                .map_or_else(
+                                                    || {
+                                                        (ui.available_width() * 0.4)
+                                                            .clamp(120.0, 240.0)
+                                                    },
+                                                    |width| width + 24.0,
+                                                );
+                                            // TradingView puts the tooltip mark by the label.
+                                            let mark = if input.tooltip.is_some() {
+                                                20.0
+                                            } else {
+                                                0.0
+                                            };
+                                            let label = ui
+                                                .allocate_ui_with_layout(
+                                                    egui::vec2(
+                                                        (ui.available_width() - fields - mark)
+                                                            .max(0.0),
+                                                        ui.spacing().interact_size.y,
+                                                    ),
+                                                    egui::Layout::left_to_right(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.add(
+                                                            egui::Label::new(l10n::text(
+                                                                ui.ctx(),
+                                                                &input.label,
+                                                            ))
+                                                            .truncate(),
+                                                        )
+                                                    },
+                                                )
+                                                .inner;
                                             if let Some(tooltip) = &input.tooltip {
                                                 tooltip_mark(ui, tooltip);
                                             }
-                                            return;
-                                        }
-                                        // Leave the fields a fixed part of the row, so a long
-                                        // title is shortened instead of pushing them out.
-                                        let fields = crate::ui::strategy_report::inputs::control_width(
-                                            &input.kind,
-                                        )
-                                        .map_or_else(
-                                            || (ui.available_width() * 0.4).clamp(120.0, 240.0),
-                                            |width| width + 24.0,
-                                        );
-                                        // TradingView puts the tooltip mark by the label.
-                                        let mark = if input.tooltip.is_some() {
-                                            20.0
-                                        } else {
-                                            0.0
-                                        };
-                                        let label = ui
-                                            .allocate_ui_with_layout(
-                                                egui::vec2(
-                                                    (ui.available_width() - fields - mark).max(0.0),
-                                                    ui.spacing().interact_size.y,
-                                                ),
-                                                egui::Layout::left_to_right(
-                                                    egui::Align::Center,
-                                                ),
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
-                                                    ui.add(
-                                                        egui::Label::new(l10n::text(
-                                                            ui.ctx(),
-                                                            &input.label,
-                                                        ))
-                                                        .truncate(),
+                                                    crate::ui::strategy_report::inputs::show_input_control(
+                                                        ui,
+                                                        input,
+                                                        &self.sources,
+                                                        &self.intervals,
+                                                        Some(label.id),
                                                     )
+                                                    .labelled_by(label.id);
                                                 },
-                                            )
-                                            .inner;
-                                        if let Some(tooltip) = &input.tooltip {
-                                            tooltip_mark(ui, tooltip);
-                                        }
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                crate::ui::strategy_report::inputs::show_input_control(
-                                                    ui,
-                                                    input,
-                                                    &self.sources,
-                                                    &self.intervals,
-                                                    Some(label.id),
-                                                )
-                                                .labelled_by(label.id);
-                                            },
-                                        );
+                                            );
+                                        });
                                     });
                                     if before != input.value
                                         && let (

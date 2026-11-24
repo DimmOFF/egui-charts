@@ -57,6 +57,9 @@ pub struct StudyInput {
     /// Keep the input's value out of the study's status line, as Pine's `display = display.none`
     /// asks. Settings still list the input.
     pub hidden_in_status: bool,
+    /// The id of the boolean input that enables this one, as Pine's `active` names it. An editor
+    /// shows this input disabled while that one is off. `None` always enables it.
+    pub active: Option<String>,
 }
 
 impl StudyInput {
@@ -78,6 +81,7 @@ impl StudyInput {
             inline: None,
             tooltip: None,
             hidden_in_status: false,
+            active: None,
         }
     }
 
@@ -109,6 +113,21 @@ impl StudyInput {
     pub fn shown_when(mut self, id: impl Into<String>, choices: impl Into<Vec<usize>>) -> Self {
         self.shown_when = Some((id.into(), choices.into()));
         self
+    }
+
+    /// Enable this input only while the boolean input `id` is on.
+    pub fn with_active(mut self, id: impl Into<String>) -> Self {
+        self.active = Some(id.into());
+        self
+    }
+
+    /// Whether an editor listing `inputs`, this one among them, enables this input.
+    pub fn is_enabled(&self, inputs: &[StudyInput]) -> bool {
+        self.active.as_ref().is_none_or(|id| {
+            inputs
+                .iter()
+                .any(|input| input.id == *id && matches!(input.value, InputValue::Toggle(true)))
+        })
     }
 
     /// Whether an editor listing `inputs`, this one among them, shows this input.
@@ -269,3 +288,27 @@ macro_rules! study_inputs {
 
 #[cfg(feature = "studies")]
 pub(crate) use {input_assign, input_spec, study_inputs};
+
+#[cfg(test)]
+mod tests {
+    use super::{InputKind, InputValue, StudyInput};
+
+    /// A number that follows the switch it names: off while the switch is off.
+    #[test]
+    fn an_input_follows_the_toggle_it_names() {
+        let switch = StudyInput::new("show", "Show", InputValue::Toggle(false), InputKind::Toggle);
+        let band = StudyInput::new(
+            "band",
+            "Multiplier",
+            InputValue::Number(1.0),
+            InputKind::Number(0.0, 10.0),
+        )
+        .with_active("show");
+        let mut inputs = vec![switch, band];
+        assert!(!inputs[1].is_enabled(&inputs));
+        inputs[0].value = InputValue::Toggle(true);
+        assert!(inputs[1].is_enabled(&inputs));
+        // An input naming nothing always stays enabled.
+        assert!(inputs[0].is_enabled(&inputs));
+    }
+}

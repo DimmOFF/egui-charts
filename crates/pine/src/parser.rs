@@ -1277,7 +1277,15 @@ pub fn inputs_of(block: &Block, inputs: &mut Vec<InputDecl>) {
 fn inputs_of_block(block: &Block, inputs: &mut Vec<InputDecl>, text: &HashMap<&str, &str>) {
     for statement in block {
         match statement {
-            Stmt::Assign { value, .. } | Stmt::Expr(value) => inputs_of_expr(value, inputs, text),
+            Stmt::Assign { name, value, .. } => {
+                let before = inputs.len();
+                inputs_of_expr(value, inputs, text);
+                // `active = showBand_1` names the input by the variable it is assigned to.
+                if inputs.len() == before + 1 {
+                    inputs[before].variable = Some(name.clone());
+                }
+            }
+            Stmt::Expr(value) => inputs_of_expr(value, inputs, text),
             Stmt::Tuple { value, .. } => inputs_of_expr(value, inputs, text),
             Stmt::FieldAssign { target, value, .. } => {
                 inputs_of_expr(target, inputs, text);
@@ -1380,10 +1388,10 @@ fn arg<'a>(args: &'a [Arg], name: &str) -> Option<&'a Expr> {
     args.iter()
         .find(|arg| arg.name.as_deref() == Some(name))
         .or_else(|| {
-            // The legacy positional form: `input(title, defval, ...)`.
+            // The legacy positional form: `input(false, "Hide")`.
             let position = match name {
-                "title" => 0,
-                "defval" => 1,
+                "title" => 1,
+                "defval" => 0,
                 "minval" => 2,
                 "maxval" => 3,
                 "options" => 4,
@@ -1401,22 +1409,14 @@ fn input_declaration(
     args: &[Arg],
     text: &HashMap<&str, &str>,
 ) -> Option<InputDecl> {
-    let legacy = kind == "input";
-    let positional: Vec<&Arg> = args.iter().filter(|arg| arg.name.is_none()).collect();
     let text_of = |expr: &Expr| match expr {
         Expr::Ident(name) => text.get(name.as_str()).map(|text| (*text).to_owned()),
         _ => literal(expr).and_then(|value| value.text().map(str::to_owned)),
     };
-    let title = args
-        .iter()
-        .find(|arg| arg.name.as_deref() == Some("title"))
-        .and_then(|arg| text_of(&arg.value))
-        .or_else(|| {
-            // v4 takes the title first, v5+ after the value: `input.int(14, "Length")`.
-            let at = if legacy { 0 } else { 1 };
-            positional.get(at).and_then(|arg| text_of(&arg.value))
-        })
+    let title = arg(args, "title")
+        .and_then(text_of)
         .unwrap_or_default();
+    let defval = arg(args, "defval").or_else(|| arg(args, "default"));
     let setting = |name: &str| {
         arg(args, name)
             .and_then(|expr| text_of(expr))
@@ -1425,6 +1425,10 @@ fn input_declaration(
     let group = setting("group");
     let inline = setting("inline");
     let tooltip = setting("tooltip");
+    // `active = showBand_1` names the boolean input that enables this one.
+    let active = arg(args, "active")
+        .and_then(path_of)
+        .map(|path| path.join("."));
     let options = arg(args, "options").and_then(|expr| match expr {
         Expr::Array(items) => Some(
             items
@@ -1434,7 +1438,6 @@ fn input_declaration(
         ),
         _ => None,
     });
-    // v4 wrote `input(title, defval, type=input.integer)`; v5+ has `input.int`.
     let legacy_kind = match arg(args, "type") {
         Some(Expr::Member { target, name })
             if matches!(path_of(target)?.first()?.as_str(), "input") =>
@@ -1453,24 +1456,15 @@ fn input_declaration(
             Some("session") => "session",
             Some("symbol") => "symbol",
             Some("resolution") => "timeframe",
-            _ => "string",
+            Some(other) => other,
+            // Pine reads the type of a bare `input()` off its default.
+            None => inferred_kind(defval),
         }
         .to_owned()
     } else {
         kind.to_owned()
     };
-    let default_expr = if legacy {
-        arg(args, "defval")
-            .or_else(|| arg(args, "default"))
-            .map(default_value)
-            .unwrap_or(Value::Na)
-    } else {
-        // v5+ takes the value as the first positional argument.
-        positional
-            .first()
-            .map(|arg| default_value(&arg.value))
-            .unwrap_or(Value::Na)
-    };
+    let default_expr = defval.map(default_value).unwrap_or(Value::Na);
     let number = |name: &str| arg(args, name).and_then(|expr| const_number(expr));
     let (kind, default) = match kind.as_str() {
         "integer" | "int" => (
@@ -1499,17 +1493,12 @@ fn input_declaration(
         "session" => (InputKind::Session, default_expr),
         "symbol" => (InputKind::Symbol, default_expr),
         "source" => (
-            InputKind::Text,
+            InputKind::Source,
             // A source input names a series such as `close`; the chart feeds it at run time.
-            if matches!(default_expr, Value::Na) {
-                positional
-                    .first()
-                    .and_then(|arg| path_of(&arg.value))
-                    .map(|path| Value::Str(path.join(".").into()))
-                    .unwrap_or(Value::Na)
-            } else {
-                default_expr
-            },
+            defval
+                .and_then(path_of)
+                .map(|path| Value::Str(path.join(".").into()))
+                .unwrap_or(Value::Na),
         ),
         "string" => (
             match options {
@@ -1541,7 +1530,30 @@ fn input_declaration(
         inline,
         tooltip,
         hidden,
+        variable: None,
+        active,
     })
+}
+
+/// The kind a bare `input()` reads off its default value, as Pine infers it.
+fn inferred_kind(defval: Option<&Expr>) -> &'static str {
+    match defval {
+        Some(Expr::Bool(_)) => "bool",
+        Some(Expr::Color(_)) => "color",
+        Some(Expr::Str(_)) => "string",
+        Some(Expr::Number(number)) if number.fract() == 0.0 => "integer",
+        Some(Expr::Number(_)) => "float",
+        Some(Expr::Unary { op: "-", value }) if const_number(value).is_some() => "float",
+        Some(expr) if path_of(expr).is_some_and(|path| price_source_name(&path.join("."))) => {
+            "source"
+        }
+        _ => "string",
+    }
+}
+
+/// Whether a name is a price field `input()` reads as a source.
+fn price_source_name(name: &str) -> bool {
+    matches!(name, "open" | "high" | "low" | "close" | "hl2" | "hlc3" | "ohlc4")
 }
 
 fn const_number(expr: &Expr) -> Option<f64> {

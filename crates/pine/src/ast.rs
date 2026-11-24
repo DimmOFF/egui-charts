@@ -1,7 +1,7 @@
 ﻿//! The parsed shape of a script: statements, expressions, inputs and the diagnostics the editor
 //! shows for what this subset does not run.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::value::Value;
@@ -28,6 +28,8 @@ pub enum InputKind {
     Timeframe,
     Session,
     Symbol,
+    /// A price field the chart feeds, as `input.source(hlc3)` asks.
+    Source,
     Choice(Vec<String>),
 }
 
@@ -50,6 +52,11 @@ pub struct InputDecl {
     /// The script asked for the input's value to stay out of the study's status line, as
     /// `display = display.none` does in TradingView. Settings still list the input.
     pub hidden: bool,
+    /// The variable the input is assigned to, such as `showBand_1`.
+    pub variable: Option<String>,
+    /// The boolean input whose variable or key `active` names; the editor shows this input
+    /// disabled while that one is off.
+    pub active: Option<String>,
 }
 
 /// Fills [`InputDecl::key`] for the inputs of one script.
@@ -71,6 +78,19 @@ pub(crate) fn assign_input_keys(inputs: &mut [InputDecl]) {
             copy += 1;
         }
         inputs[at].key = key;
+    }
+    // `active = showBand_1` names the variable, while settings key an input by its title.
+    let variables: HashMap<String, String> = inputs
+        .iter()
+        .filter_map(|input| Some((input.variable.clone()?, input.key.clone())))
+        .collect();
+    for input in inputs {
+        if let Some(active) = &mut input.active {
+            match variables.get(active) {
+                Some(key) => *active = key.clone(),
+                None => input.active = None,
+            }
+        }
     }
 }
 

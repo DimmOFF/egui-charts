@@ -1898,23 +1898,17 @@ impl<'a> Evaluator<'a> {
             _ => {}
         }
         if name == "input" || name.starts_with("input.") {
+            let decl = self.program.inputs.iter().find(|decl| decl.id == id);
+            // `input.source` and a bare `input(hlc3)` name the series the chart feeds.
+            let source = name.ends_with(".source")
+                || decl.is_some_and(|decl| decl.kind == ast::InputKind::Source);
             let value = self
                 .inputs
                 .get(&id)
                 .cloned()
-                .or_else(|| {
-                    // Without a setting the script's own default is what Pine answers.
-                    self.program
-                        .inputs
-                        .iter()
-                        .find(|decl| decl.id == id)
-                        .map(|decl| decl.default.clone())
-                })
+                .or_else(|| decl.map(|decl| decl.default.clone()))
                 .unwrap_or(Value::Na);
-            // `input.source` holds the name of the series the chart feeds.
-            if name.ends_with(".source")
-                && let Some(source) = value.text()
-            {
+            if source && let Some(source) = value.text() {
                 return self.ident(source);
             }
             return value;

@@ -24,7 +24,8 @@ pub struct DrawingProps {
     pub tick_size: Option<f64>,
     /// Staged anchor edits, applied only to the drawing whose dialog was opened.
     pub coordinates: CoordinatesState,
-    /// Save these properties as the default for new drawings of this tool.
+    /// Save these properties as the default for new drawings of this tool without applying them;
+    /// an applied edit leaves its settings as the default either way.
     pub save_as_default: bool,
     /// Primary color
     pub color: Color32,
@@ -157,9 +158,9 @@ impl DrawingProps {
                     *drawing = edited.clone();
                 }
             });
-            if self.save_as_default
-                && let Some(drawing) = manager.drawings.iter().find(|d| d.id == id.0)
-            {
+            // The settings just applied are what the tool's next drawing starts from, as the
+            // terminal keeps them with the user's settings.
+            if let Some(drawing) = manager.drawings.iter().find(|d| d.id == id.0) {
                 let mut defaults = DrawingTemplate::from_drawing(drawing);
                 defaults.settings.visible = true;
                 manager.tool_defaults.insert(drawing.tool_type, defaults);
@@ -1235,6 +1236,39 @@ mod tests {
             })
             .collect();
         assert_eq!(got, want);
+    }
+
+    /// Editing a drawing's settings leaves them as the tool's defaults, so its next drawing
+    /// starts from the settings the user picked last instead of the factory ones.
+    #[test]
+    fn an_edit_sets_the_defaults_of_its_tool() {
+        use crate::model::BarData;
+
+        let mut chart = Chart::new(BarData::new());
+        let untouched = chart
+            .drawings()
+            .new_drawing(10, DrawingToolType::HorizontalLine)
+            .stroke_width;
+        let mut drawing = Drawing::new(7, DrawingToolType::TrendLine);
+        drawing.stroke_width = 2.0;
+        chart.drawings_mut().drawings.push(drawing);
+        let props = DrawingProps::from_drawing(&chart.drawings().drawings[0], &chart);
+        DrawingProps {
+            line_width: 5.0,
+            ..props
+        }
+        .apply_to_chart(DrawingId(7), &mut chart)
+        .unwrap();
+
+        let next = chart.drawings().new_drawing(9, DrawingToolType::TrendLine);
+        assert_eq!(next.stroke_width, 5.0);
+        let other = chart
+            .drawings()
+            .new_drawing(11, DrawingToolType::HorizontalLine);
+        assert_eq!(
+            other.stroke_width, untouched,
+            "only the edited tool takes the new settings"
+        );
     }
 
     /// Selection fill edits skip tools without a fill, while text backgrounds still reach

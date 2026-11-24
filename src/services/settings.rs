@@ -64,10 +64,14 @@ pub struct UserSettings {
     /// Whether the user hid the favourites strip with its close or toggle button.
     pub drawing_favorites_hidden: bool,
     /// The top-left corner of the favourites strip, in logical points, where the user left it;
-    /// `None` until it has been shown, when it starts beside the drawing toolbar. A non-finite
-    /// position reads as `None`.
+    /// `None` until it has been shown, when it starts beside the drawing toolbar. Its `y` is the
+    /// distance from the top of the window, or from its bottom edge when
+    /// [`Self::drawing_favorites_anchored_bottom`] is set. A non-finite position reads as `None`.
     #[serde(deserialize_with = "known_or_unset")]
     pub drawing_favorites_pos: Option<(f32, f32)>,
+    /// Whether the favourites strip keeps its distance to the bottom of the window rather than to
+    /// its top; set while the user leaves the strip in the lower half.
+    pub drawing_favorites_anchored_bottom: bool,
     /// Whether the user dismissed the drawing toolbar's card that explains the magnet; a document
     /// without it reads as not dismissed.
     pub magnet_hint_dismissed: bool,
@@ -145,6 +149,7 @@ impl Default for UserSettings {
             cursor_favorites: Vec::new(),
             drawing_favorites_hidden: false,
             drawing_favorites_pos: None,
+            drawing_favorites_anchored_bottom: false,
             magnet_hint_dismissed: false,
             layout: None,
             layout_autosave: false,

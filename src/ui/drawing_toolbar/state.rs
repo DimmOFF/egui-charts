@@ -58,8 +58,12 @@ pub struct ToolbarState {
     /// Whether the floating strip of favorite tools is shown while there are favorites
     pub floating_visible: bool,
     /// Top-left corner of the floating strip, which the user can drag; `None` until it has been
-    /// shown, when it starts beside the toolbar
+    /// shown, when it starts beside the toolbar. Its `y` is the distance from the top of the
+    /// screen, or from its bottom edge when [`Self::floating_anchored_bottom`] is set.
     pub floating_pos: Option<egui::Pos2>,
+    /// Whether the floating strip keeps its distance to the bottom of the screen, so a window
+    /// that changes size leaves it there. Set while the user leaves the strip in the lower half.
+    pub floating_anchored_bottom: bool,
     /// Recently used tools (max 5)
     pub recent: VecDeque<DrawingToolType>,
     /// Whether drawing anchors snap to nearby chart values and drawing points
@@ -140,6 +144,7 @@ impl Default for ToolbarState {
             cursor_favorites: Vec::new(),
             floating_visible: true,
             floating_pos: None,
+            floating_anchored_bottom: false,
             recent: VecDeque::with_capacity(5),
             magnet_mode: false,
             magnet_type: MagnetType::Strong, // Default to strong magnet

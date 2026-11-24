@@ -76,9 +76,12 @@ impl DrawingToolbar {
         let mut new_selection = None;
         let mut moved = Vec2::ZERO;
         let mut tool_rects = Vec::with_capacity(tools.len());
+        let screen = ui.ctx().content_rect();
+        let stored = self.state.floating_pos.unwrap_or(position);
+        let anchored = self.state.floating_anchored_bottom && self.state.floating_pos.is_some();
         let area = egui::Area::new(Id::NULL.with("floating_drawing_toolbar"))
             .enabled(ui.is_enabled())
-            .current_pos(self.state.floating_pos.unwrap_or(position))
+            .current_pos(placed_pos(stored, anchored, screen))
             .show(ui.ctx(), |ui| {
                 egui::Frame::new()
                     .fill(ui.visuals().panel_fill)
@@ -176,7 +179,9 @@ impl DrawingToolbar {
                         });
                     });
             });
-        self.state.floating_pos = Some(area.response.rect.min + moved);
+        let (pos, anchored) = anchored_pos(area.response.rect.translate(moved), screen);
+        self.state.floating_pos = Some(pos);
+        self.state.floating_anchored_bottom = anchored;
         if moved != Vec2::ZERO {
             ui.ctx().request_repaint();
         }
@@ -231,6 +236,28 @@ impl DrawingToolbar {
         }
         response.drag_delta()
     }
+}
+
+/// Where the strip at `pos` sits: its `y` is the distance from the top of `screen`, or from its
+/// bottom edge when the strip is anchored there.
+fn placed_pos(pos: Pos2, anchored_bottom: bool, screen: Rect) -> Pos2 {
+    if anchored_bottom {
+        egui::pos2(pos.x, screen.bottom() - pos.y)
+    } else {
+        pos
+    }
+}
+
+/// The stored position of a strip at `rect` and whether it keeps its distance to the bottom edge:
+/// the strip in the lower half of `screen` stays near the bottom, the rest near the top.
+fn anchored_pos(rect: Rect, screen: Rect) -> (Pos2, bool) {
+    let anchored_bottom = rect.center().y > screen.center().y;
+    let y = if anchored_bottom {
+        screen.bottom() - rect.top()
+    } else {
+        rect.top()
+    };
+    (egui::pos2(rect.left(), y), anchored_bottom)
 }
 
 /// Where a dragged favourite would land among the visible `rects`, skipping the dragged one.
@@ -310,5 +337,24 @@ mod tests {
         reorder_favorites(&mut favorites, &rects, tools[2], 0.0);
         assert_eq!(favorites, [tools[1], tools[2], tools[0]]);
         assert_eq!(drop_edge(&rects, tools[2], 0.0, strip), 0.0);
+    }
+
+    /// A strip in the lower half keeps its distance to the bottom edge when the window changes
+    /// height, and one above the middle keeps its distance to the top.
+    #[test]
+    fn a_strip_in_the_lower_half_keeps_its_gap_to_the_bottom() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let smaller = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0));
+        let lower = Rect::from_min_size(egui::pos2(20.0, 520.0), Vec2::new(100.0, 40.0));
+        let (pos, anchored) = anchored_pos(lower, screen);
+        assert!(anchored);
+        assert_eq!(pos.y, 80.0, "the distance to the bottom edge");
+        assert_eq!(placed_pos(pos, anchored, smaller).y, 320.0);
+        assert_eq!(smaller.bottom() - placed_pos(pos, anchored, smaller).y, 80.0);
+
+        let upper = Rect::from_min_size(egui::pos2(20.0, 30.0), Vec2::new(100.0, 40.0));
+        let (pos, anchored) = anchored_pos(upper, screen);
+        assert!(!anchored);
+        assert_eq!(placed_pos(pos, anchored, smaller).y, 30.0, "to the top edge");
     }
 }

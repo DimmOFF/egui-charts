@@ -214,6 +214,7 @@ impl Terminal {
                 toolbar.floating_pos = settings
                     .drawing_favorites_pos
                     .map(|(x, y)| egui::pos2(x, y));
+                toolbar.floating_anchored_bottom = settings.drawing_favorites_anchored_bottom;
                 toolbar.magnet_hint_dismissed |= settings.magnet_hint_dismissed;
             }
             Direction::Save => {
@@ -223,6 +224,7 @@ impl Terminal {
                 settings.drawing_favorites_hidden = !toolbar.floating_visible;
                 settings.drawing_favorites_pos =
                     toolbar.floating_pos.map(|pos| (pos.x, pos.y));
+                settings.drawing_favorites_anchored_bottom = toolbar.floating_anchored_bottom;
                 settings.magnet_hint_dismissed = toolbar.magnet_hint_dismissed;
                 settings.drawing_defaults = self
                     .chart()
@@ -1695,6 +1697,7 @@ mod tests {
         // The strip is hidden so the frame does not re-place it before the save.
         first.drawings.toolbar.state.floating_visible = false;
         first.drawings.toolbar.state.floating_pos = Some(egui::pos2(120.0, 40.0));
+        first.drawings.toolbar.state.floating_anchored_bottom = true;
         assert!(!first.flush_storage(), "the tab is written next");
         frame(&mut first, SIZE, vec![]);
         assert!(first.flush_storage());
@@ -1709,6 +1712,7 @@ mod tests {
         assert_eq!(toolbar.cursor_favorites, [CursorType::Dot]);
         assert!(!toolbar.floating_visible);
         assert_eq!(toolbar.floating_pos, Some(egui::pos2(120.0, 40.0)));
+        assert!(toolbar.floating_anchored_bottom);
     }
 
     #[test]

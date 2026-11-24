@@ -873,6 +873,7 @@ impl DemoApp {
         settings.cursor_favorites = toolbar.cursor_favorites.clone();
         settings.drawing_favorites_hidden = !toolbar.floating_visible;
         settings.drawing_favorites_pos = toolbar.floating_pos.map(|pos| (pos.x, pos.y));
+        settings.drawing_favorites_anchored_bottom = toolbar.floating_anchored_bottom;
         settings.magnet_hint_dismissed = toolbar.magnet_hint_dismissed;
         settings.layout = Some(self.layout_tabs[self.layout_tab].name.clone())
             .filter(|name| self.layout_is_saved(name));
@@ -918,6 +919,7 @@ impl DemoApp {
         toolbar.floating_pos = settings
             .drawing_favorites_pos
             .map(|(x, y)| egui::pos2(x, y));
+        toolbar.floating_anchored_bottom = settings.drawing_favorites_anchored_bottom;
         toolbar.magnet_hint_dismissed |= settings.magnet_hint_dismissed;
         self.top_toolbar.layout_menu.autosave = settings.layout_autosave;
         self.top_toolbar.layout_menu.favorites = settings.layout_favorites;

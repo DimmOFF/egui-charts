@@ -1430,7 +1430,7 @@ mod tests {
                 .click();
             harness.run();
             harness
-                .get_by_role_and_label(Role::ColorWell, "#311B92")
+                .get_by_role_and_label(Role::ColorWell, "#673AB7")
                 .click();
             harness.run();
             harness.get_by_label("Ok").click();
@@ -1439,7 +1439,7 @@ mod tests {
             let accepted: &mut ChartSettingsState = accepted.as_mut().expect("accepted");
             assert_eq!(
                 *row(accepted),
-                Color32::from_rgba_unmultiplied(49, 27, 146, alpha),
+                Color32::from_rgba_unmultiplied(103, 58, 183, alpha),
                 "{name}"
             );
         }

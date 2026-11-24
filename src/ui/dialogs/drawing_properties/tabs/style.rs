@@ -657,7 +657,7 @@ mod tests {
     use crate::Chart;
     use crate::model::BarData;
     use crate::ui_kit::color_picker::MAIN_COLORS;
-    use crate::ui_kit::color_picker::tests::{click, drag_alpha, open_custom_editor, text_pos};
+    use crate::ui_kit::color_picker::tests::{add_custom_colour, click, drag_alpha};
     use egui::{Context, Event, Modifiers, PointerButton, Pos2, Rect, Shape};
 
     /// Switching Fill on starts from the tool's own fill where it differs from its line, as on
@@ -893,9 +893,9 @@ mod tests {
         );
     }
 
-    /// The custom colour editor edits the colour as saved. From the dialog of the default
+    /// The custom colour window edits the colour as saved. From the dialog of the default
     /// highlighter, with a blue trend line also selected, an opacity dragged over several frames
-    /// reaches both drawings and leaves each its hue, and typed channels give both the new hue.
+    /// reaches both drawings and leaves each its hue, and a typed hex gives both the new hue.
     /// Properties a host assembled without tool settings hold only the paint colour: an opacity
     /// drag, even through 1%, leaves each hue, and a typed hue arrives as that colour holds it
     /// at 20%.
@@ -963,7 +963,6 @@ mod tests {
             if !tool_settings {
                 props.tool_settings = None;
             }
-            let paint = props.color;
             let mut pickers: [ColorPickerState; 3] = Default::default();
             pickers[0].is_open = true;
             let mut frame = |events| {
@@ -982,16 +981,12 @@ mod tests {
                 output.drop_without_applying_deltas();
                 shapes
             };
-            let shapes = open_custom_editor(&mut frame, paint);
             match edit {
-                Edit::OpacityDragged(path) => drag_alpha(&mut frame, &shapes, path),
-                Edit::Typed(rgb) => {
-                    for (channel, value) in ["R ", "G ", "B "].into_iter().zip(rgb) {
-                        let shapes = frame(vec![]);
-                        frame(click(text_pos(&shapes, channel)));
-                        frame(vec![Event::Text(value.to_string())]);
-                    }
-                }
+                Edit::OpacityDragged(path) => drag_alpha(&mut frame, path),
+                Edit::Typed(rgb) => add_custom_colour(
+                    &mut frame,
+                    &format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
+                ),
             }
             props
                 .apply_to_chart(

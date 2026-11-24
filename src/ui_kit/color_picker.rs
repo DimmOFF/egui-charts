@@ -1,13 +1,27 @@
 //! Color picker popup
 //!
-//! A color swatch picker with grayscale row, main colors row, and color variations.
+//! The palette popup: the default colours, the user's saved ones behind a separator and the
+//! opacity slider. The "+" cell opens the custom colour window, which edits a hex value on a
+//! saturation/value square and a hue bar, and adds the colour to the saved palette.
 
 use crate::localization as l10n;
 use crate::theme::ThemeExt;
 use crate::tokens::DESIGN_TOKENS;
+use crate::ui_kit::buttons::Button;
 use egui::ecolor::Hsva;
-use egui::widgets::color_picker::{Alpha, color_edit_button_hsva};
-use egui::{Color32, Id, Pos2, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, epaint::StrokeKind};
+use egui::epaint::Mesh;
+use egui::{
+    Align2, Color32, Id, Pos2, Rect, Role, Sense, Stroke, TextEdit, TextStyle, Ui, Vec2, WidgetInfo,
+    epaint::StrokeKind,
+};
+
+/// How many rows of ten saved colours the palette holds, their last cell taken by "+".
+const SAVED_COLOR_ROWS: usize = 3;
+/// The saturation/value square of the custom colour window.
+const SV_WIDTH: f32 = 200.0;
+const SV_HEIGHT: f32 = 140.0;
+/// The hue bar beside the square.
+const HUE_WIDTH: f32 = 14.0;
 
 // ============================================================================
 // COLOR PALETTE - exact colors
@@ -190,10 +204,13 @@ pub struct ColorPickerState {
     pub popup_pos: Option<Pos2>,
     /// Currently selected color
     pub sel_color: Color32,
-    /// Whether user is dragging to select custom color
+    /// Whether the opacity slider set the alpha of the colour picked this frame, which the host
+    /// applies in place of the colour's own.
     pub custom_mode: bool,
-    /// Custom color being edited
+    /// Custom color being edited in the second window
     pub custom_color: Color32,
+    /// Whether the custom colour window is open
+    pub advanced_open: bool,
     /// Whether popup was just opened this frame (skip close detection)
     pub just_opened: bool,
 }
@@ -207,6 +224,7 @@ impl ColorPickerState {
             sel_color: initial_color,
             custom_mode: false,
             custom_color: initial_color,
+            advanced_open: false,
             just_opened: false,
         }
     }
@@ -247,7 +265,7 @@ impl<'a> ColorPicker<'a> {
     /// Returns the picked colour, if changed, and the colour well's response.
     pub fn show(self, ui: &mut Ui) -> egui::InnerResponse<Option<Color32>> {
         let color = |[r, g, b, a]: [u8; 4]| Color32::from_rgba_unmultiplied(r, g, b, a);
-        // A translucent `sel_color` holds a rounded hue: the editor's own colour is the exact
+        // A translucent `sel_color` holds a rounded hue: the picker's own colour is the exact
         // one for as long as it paints the same.
         let rgba = ui
             .data(|d| d.get_temp::<Hsva>(self.id.with("custom")))
@@ -259,9 +277,8 @@ impl<'a> ColorPicker<'a> {
     }
 
     /// [`Self::show`] for a colour kept as unmultiplied sRGBA bytes: `rgba` is the exact colour
-    /// that `sel_color` paints. The custom editor edits those bytes, and a palette pick or an
-    /// edit comes back as such bytes, so a translucent hue is never rounded through its
-    /// premultiplied form.
+    /// that `sel_color` paints. The picker's own edits, the opacity slider among them, are made
+    /// on such bytes, so a translucent hue is never rounded through its premultiplied form.
     pub(crate) fn show_unmultiplied(
         mut self,
         ui: &mut Ui,
@@ -341,18 +358,22 @@ impl<'a> ColorPicker<'a> {
             self.state.popup_pos = Some(btn_rect.left_bottom() + Vec2::new(0.0, 4.0));
             self.state.just_opened = self.state.is_open;
             self.state.custom_mode = false;
+            self.state.advanced_open = false;
             self.state.custom_color = self.state.sel_color;
+            self.seed_custom(ui);
         }
         if self.state.is_open
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.state.is_open = false;
+            self.state.advanced_open = false;
         }
         if self.state.is_open {
             color_changed = self.show_popup(ui, rgba);
         }
         if !self.state.is_open {
             self.state.custom_mode = false;
+            self.state.advanced_open = false;
             self.state.just_opened = false;
         }
         if color_changed.is_some() {
@@ -363,6 +384,11 @@ impl<'a> ColorPicker<'a> {
 
     fn show_popup(&mut self, ui: &mut Ui, rgba: [u8; 4]) -> Option<[u8; 4]> {
         let mut color_changed = None;
+        // The opacity slider's alpha holds for the frame it moves in; a pick is the host's to
+        // apply at the colour's own opacity.
+        self.state.custom_mode = false;
+        // The colour the popup shows, which a pick recolours and the slider fades.
+        let mut current = rgba;
         let popup_pos = self.state.popup_pos.unwrap_or(ui.cursor().min);
 
         // Get colors from theme (fall back to config if set, otherwise use visuals)
@@ -385,6 +411,8 @@ impl<'a> ColorPicker<'a> {
         let popup_width = self.config.padding * 2.0
             + (self.config.swatch_size * cols as f32)
             + (self.config.swatch_spacing * (cols - 1) as f32);
+        // The custom colour window stays open beside the palette.
+        let mut stays_open = false;
         // Draw popup using an egui Area
         let nested_popup_open = egui::Popup::is_any_open(ui.ctx());
         let area = egui::Area::new(self.id.with("popup"))
@@ -397,93 +425,75 @@ impl<'a> ColorPicker<'a> {
                     .inner_margin(self.config.padding)
                     .show(ui, |ui| {
                         ui.set_width(popup_width - self.config.padding * 2.0);
-                        // Grayscale row
-                        if let Some(color) = self.draw_color_row(ui, &GRAYSCALE) {
-                            color_changed = Some(color);
-                        }
-
-                        // Main colors row
-                        if let Some(color) = self.draw_color_row(ui, &MAIN_COLORS) {
-                            color_changed = Some(color);
-                        }
-
-                        ui.add_space(ui.active_theme().spacing.lg);
-
-                        // Separator
-                        let sep_rect = ui.available_rect_before_wrap();
-                        ui.painter().hline(
-                            sep_rect.x_range(),
-                            sep_rect.min.y,
-                            Stroke::new(DESIGN_TOKENS.stroke.hairline, separator_color),
-                        );
-                        ui.add_space(ui.active_theme().spacing.lg);
-
-                        // Color variations
-                        for row in &COLOR_VARIATIONS {
-                            if let Some(color) = self.draw_color_row(ui, row) {
-                                color_changed = Some(color);
+                        // The default palette, as many rows as it has.
+                        for row in [&GRAYSCALE, &MAIN_COLORS] {
+                            if let Some(picked) = self.draw_color_row(ui, row) {
+                                color_changed = Some(picked);
                             }
                         }
-
-                        ui.add_space(ui.active_theme().spacing.lg);
-
-                        // Separator
-                        let sep_rect = ui.available_rect_before_wrap();
-                        ui.painter().hline(
-                            sep_rect.x_range(),
-                            sep_rect.min.y,
-                            Stroke::new(DESIGN_TOKENS.stroke.hairline, separator_color),
-                        );
-                        ui.add_space(ui.active_theme().spacing.lg);
-
-                        // Custom color button
-                        self.draw_custom_color_btn(ui, rgba);
-
-                        // If custom mode is active, show color editor
-                        if self.state.custom_mode {
-                            ui.add_space(ui.active_theme().spacing.lg);
-                            // The editor's own colour, for as long as it is still the caller's:
-                            // it keeps the hue of a grey and of a fully transparent colour.
-                            let id = self.id.with("custom");
-                            let mut custom = ui
-                                .data(|d| d.get_temp::<Hsva>(id))
-                                .filter(|custom| custom.to_srgba_unmultiplied() == rgba)
-                                .unwrap_or_else(|| Hsva {
-                                    a: f32::from(rgba[3]) / 255.0,
-                                    ..Hsva::from_srgb([rgba[0], rgba[1], rgba[2]])
-                                });
-                            if color_edit_button_hsva(ui, &mut custom, Alpha::OnlyBlend).changed() {
-                                ui.data_mut(|d| d.insert_temp(id, custom));
-                                let [r, g, b, a] = custom.to_srgba_unmultiplied();
-                                self.state.custom_color =
-                                    Color32::from_rgba_unmultiplied(r, g, b, a);
-                                color_changed = Some([r, g, b, a]);
-                            }
-                            ui.add_space(ui.active_theme().spacing.sm);
-                            if ui.small_button(l10n::text(ui.ctx(), "Apply")).clicked() {
-                                color_changed = Some(color_changed.unwrap_or(rgba));
-                                self.state.is_open = false;
-                            }
+                        self.draw_separator(ui, separator_color);
+                        if let Some(picked) = self.draw_saved_colors(ui) {
+                            color_changed = Some(picked);
+                        }
+                        self.draw_separator(ui, separator_color);
+                        if let Some(alpha) = self.draw_opacity(ui, current) {
+                            current[3] = alpha;
+                            self.state.custom_mode = true;
+                            stays_open = true;
+                            color_changed = Some(current);
                         }
                     });
             });
+
+        let mut advanced_rect = Rect::NOTHING;
+        if self.state.advanced_open {
+            let width = SV_WIDTH + self.config.swatch_spacing + HUE_WIDTH + self.config.padding * 2.0;
+            let x = (area.response.rect.right() + self.config.swatch_spacing)
+                .min(ui.ctx().content_rect().right() - width);
+            let advanced = egui::Area::new(self.id.with("advanced"))
+                .fixed_pos(egui::pos2(x, area.response.rect.top()))
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style())
+                        .fill(popup_bg)
+                        .stroke(Stroke::new(DESIGN_TOKENS.stroke.hairline, popup_border))
+                        .inner_margin(self.config.padding)
+                        .show(ui, |ui| {
+                            if let Some(picked) = self.draw_custom_colour(ui, current) {
+                                stays_open = true;
+                                color_changed = Some(picked);
+                            }
+                        });
+                });
+            advanced_rect = advanced.response.rect;
+        }
 
         if self.state.just_opened {
             self.state.just_opened = false;
         } else if !nested_popup_open
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.input(|i| i.pointer.any_released())
-            && ui
-                .input(|i| i.pointer.interact_pos())
-                .is_some_and(|pos| !area.response.rect.contains(pos))
+            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|pos| {
+                !area.response.rect.contains(pos) && !advanced_rect.contains(pos)
+            })
         {
             self.state.is_open = false;
         }
 
-        // If color changed, update state and close popup
+        // A pick applies and closes both windows; the slider and the custom window keep them open.
         if let Some([r, g, b, a]) = color_changed {
             self.state.sel_color = Color32::from_rgba_unmultiplied(r, g, b, a);
-            if !self.state.custom_mode {
+            // The exact hue of a translucent colour, which its premultiplied form rounds.
+            ui.data_mut(|d| {
+                d.insert_temp(
+                    self.id.with("custom"),
+                    Hsva {
+                        a: f32::from(a) / 255.0,
+                        ..Hsva::from_srgb([r, g, b])
+                    },
+                );
+            });
+            if !stays_open {
                 self.state.is_open = false;
             }
         }
@@ -491,9 +501,23 @@ impl<'a> ColorPicker<'a> {
         color_changed
     }
 
+    /// One row of palette swatches, spaced as the grid is.
     fn draw_color_row(&self, ui: &mut Ui, colors: &[Color32]) -> Option<[u8; 4]> {
         let mut selected = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = self.config.swatch_spacing;
+            for color in colors {
+                if let Some(picked) = self.draw_swatch(ui, *color) {
+                    selected = Some(picked);
+                }
+            }
+        });
+        ui.add_space(self.config.row_spacing);
+        selected
+    }
 
+    /// One swatch, which returns the colour clicked.
+    fn draw_swatch(&self, ui: &mut Ui, color: Color32) -> Option<[u8; 4]> {
         // Get colors from theme
         let visuals = ui.style().visuals.clone();
         let sel_border = if self.config.sel_border_color == Color32::TRANSPARENT {
@@ -507,136 +531,396 @@ impl<'a> ColorPicker<'a> {
             self.config.bg_color
         };
         let hover_border = visuals.widgets.hovered.fg_stroke.color;
+        let size = Vec2::splat(self.config.swatch_size);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
 
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = self.config.swatch_spacing;
+        // Draw swatch
+        let rounding = self.config.swatch_rounding;
+        ui.painter().rect_filled(rect, rounding, color);
 
-            for color in colors {
-                let size = Vec2::splat(self.config.swatch_size);
-                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-
-                // Draw swatch
-                let rounding = self.config.swatch_rounding;
-                ui.painter().rect_filled(rect, rounding, *color);
-
-                if crate::theme::contrast(*color, popup_bg) < 1.5 {
-                    ui.painter().rect_stroke(
-                        rect,
-                        rounding,
-                        visuals.window_stroke,
-                        StrokeKind::Inside,
-                    );
-                }
-                let border = if *color == self.state.sel_color {
-                    Some(sel_border)
-                } else if response.hovered() {
-                    Some(hover_border)
-                } else {
-                    None
-                };
-                if let Some(border) = border {
-                    ui.painter().rect_stroke(
-                        rect.expand(1.0),
-                        rounding + 1.0,
-                        Stroke::new(DESIGN_TOKENS.stroke.thick, border),
-                        StrokeKind::Outside,
-                    );
-                }
-                crate::styles::focus::draw_focus_ring(ui, &response, rounding);
-                let translated_label = l10n::text(ui.ctx(), hex(color.to_srgba_unmultiplied()));
-                response.widget_info(|| {
-                    WidgetInfo::selected(
-                        Role::ColorWell,
-                        ui.is_enabled(),
-                        *color == self.state.sel_color,
-                        &translated_label,
-                    )
-                });
-
-                if response.clicked() {
-                    selected = Some(color.to_srgba_unmultiplied());
-                }
-            }
+        if crate::theme::contrast(color, popup_bg) < 1.5 {
+            ui.painter()
+                .rect_stroke(rect, rounding, visuals.window_stroke, StrokeKind::Inside);
+        }
+        let border = if color == self.state.sel_color {
+            Some(sel_border)
+        } else if response.hovered() {
+            Some(hover_border)
+        } else {
+            None
+        };
+        if let Some(border) = border {
+            ui.painter().rect_stroke(
+                rect.expand(1.0),
+                rounding + 1.0,
+                Stroke::new(DESIGN_TOKENS.stroke.thick, border),
+                StrokeKind::Outside,
+            );
+        }
+        crate::styles::focus::draw_focus_ring(ui, &response, rounding);
+        let translated_label = l10n::text(ui.ctx(), hex(color.to_srgba_unmultiplied()));
+        response.widget_info(|| {
+            WidgetInfo::selected(
+                Role::ColorWell,
+                ui.is_enabled(),
+                color == self.state.sel_color,
+                &translated_label,
+            )
         });
 
-        ui.add_space(self.config.row_spacing);
-
-        selected
+        response.clicked().then(|| color.to_srgba_unmultiplied())
     }
 
-    /// The hex and opacity row; clicking it toggles the custom colour editor.
-    fn draw_custom_color_btn(&mut self, ui: &mut Ui, rgba: [u8; 4]) {
-        let visuals = ui.style().visuals.clone();
-        let (rect, response) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), DESIGN_TOKENS.sizing.button_md),
-            Sense::click(),
+    /// A hairline between the sections of the popup.
+    fn draw_separator(&self, ui: &mut Ui, color: Color32) {
+        ui.add_space(ui.active_theme().spacing.lg);
+        let rect = ui.available_rect_before_wrap();
+        ui.painter().hline(
+            rect.x_range(),
+            rect.min.y,
+            Stroke::new(DESIGN_TOKENS.stroke.hairline, color),
         );
-        let translated_label = l10n::text(ui.ctx(), "Custom colour");
-        response
-            .widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &translated_label));
+        ui.add_space(ui.active_theme().spacing.lg);
+    }
 
-        let border_color = if response.hovered() || self.state.custom_mode {
+    /// The colours the user saved, shared by every picker, with the "+" cell that opens the
+    /// custom colour window at their end.
+    fn draw_saved_colors(&mut self, ui: &mut Ui) -> Option<[u8; 4]> {
+        let mut picked = None;
+        let saved = saved_colors(ui.ctx());
+        for row in 0..(saved.len() + 1).div_ceil(10) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = self.config.swatch_spacing;
+                for index in row * 10..((row + 1) * 10).min(saved.len() + 1) {
+                    if let Some(color) = saved.get(index) {
+                        if let Some(rgba) = self.draw_swatch(ui, *color) {
+                            picked = Some(rgba);
+                        }
+                    } else if self.draw_add_cell(ui) {
+                        self.open_custom(ui);
+                    }
+                }
+            });
+            ui.add_space(self.config.row_spacing);
+        }
+        picked
+    }
+
+    /// The "+" cell that opens the custom colour window.
+    fn draw_add_cell(&self, ui: &mut Ui) -> bool {
+        let visuals = ui.style().visuals.clone();
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::splat(self.config.swatch_size), Sense::click());
+        let rounding = self.config.swatch_rounding;
+        let border = if response.hovered() {
             visuals.widgets.hovered.fg_stroke.color
         } else {
             visuals.window_stroke.color
         };
-        crate::styles::focus::draw_focus_ring(ui, &response, ui.active_theme().radius.sm);
-        let painter = ui.painter();
-        painter.rect_stroke(
+        ui.painter().rect_stroke(
             rect,
-            ui.active_theme().radius.sm,
-            Stroke::new(DESIGN_TOKENS.stroke.hairline, border_color),
+            rounding,
+            Stroke::new(DESIGN_TOKENS.stroke.hairline, border),
             StrokeKind::Inside,
         );
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "+",
+            TextStyle::Body.resolve(ui.style()),
+            visuals.widgets.noninteractive.fg_stroke.color,
+        );
+        crate::styles::focus::draw_focus_ring(ui, &response, rounding);
+        let label = l10n::text(ui.ctx(), "Add colour");
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &label));
+        response.clicked()
+    }
 
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let label_color = visuals.widgets.noninteractive.fg_stroke.color;
-        let value_color = visuals.widgets.hovered.fg_stroke.color;
+    /// Starts the custom colour window from the colour the picker shows.
+    fn seed_custom(&self, ui: &Ui) {
+        let [r, g, b, _] = self.state.sel_color.to_srgba_unmultiplied();
+        ui.data_mut(|d| {
+            d.insert_temp(
+                self.id.with("draft"),
+                Hsva {
+                    a: 1.0,
+                    ..Hsva::from_srgb([r, g, b])
+                },
+            );
+            // The field fills itself from the draft.
+            d.insert_temp(self.id.with("hex"), String::new());
+        });
+    }
+
+    fn open_custom(&mut self, ui: &Ui) {
+        self.state.custom_color = self.state.sel_color;
+        self.seed_custom(ui);
+        self.state.advanced_open = true;
+    }
+
+    /// The opacity row: a slider from transparent to the colour and a percentage box.
+    fn draw_opacity(&mut self, ui: &mut Ui, current: [u8; 4]) -> Option<u8> {
+        let mut changed = None;
         let gap = ui.active_theme().spacing.sm;
-        let y = rect.center().y;
-        let opacity = format!("{}%", (f32::from(rgba[3]) / 2.55).round());
-
-        let label = painter.text(
-            egui::pos2(rect.left() + ui.active_theme().spacing.lg, y),
-            egui::Align2::LEFT_CENTER,
-            l10n::text(ui.ctx(), "Hex"),
-            font.clone(),
-            label_color,
-        );
-        painter.text(
-            egui::pos2(label.right() + gap, y),
-            egui::Align2::LEFT_CENTER,
-            l10n::text(ui.ctx(), hex(rgba)),
-            font.clone(),
-            value_color,
-        );
-        let value = painter.text(
-            egui::pos2(rect.right() - ui.active_theme().spacing.lg, y),
-            egui::Align2::RIGHT_CENTER,
-            l10n::text(ui.ctx(), opacity),
-            font.clone(),
-            value_color,
-        );
-        painter.text(
-            egui::pos2(value.left() - gap, y),
-            egui::Align2::RIGHT_CENTER,
-            l10n::text(ui.ctx(), "Opacity"),
-            font,
-            label_color,
-        );
-
-        if response.clicked() {
-            if !self.state.custom_mode {
-                self.state.custom_color = self.state.sel_color;
+        let [r, g, b, a] = current;
+        ui.horizontal(|ui| {
+            ui.label(l10n::text(ui.ctx(), "Opacity"));
+            let width = (ui.available_width() - 52.0 - gap).max(60.0);
+            let (rect, response) =
+                ui.allocate_exact_size(Vec2::new(width, 16.0), Sense::click_and_drag());
+            let mut mesh = Mesh::default();
+            for (pos, alpha) in [
+                (rect.left_top(), 0),
+                (rect.right_top(), 255),
+                (rect.left_bottom(), 0),
+                (rect.right_bottom(), 255),
+            ] {
+                mesh.colored_vertex(pos, Color32::from_rgba_unmultiplied(r, g, b, alpha));
             }
-            self.state.custom_mode = !self.state.custom_mode;
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(1, 3, 2);
+            ui.painter().add(egui::Shape::mesh(mesh));
+            ui.painter().rect_stroke(
+                rect,
+                ui.active_theme().radius.sm,
+                Stroke::new(
+                    DESIGN_TOKENS.stroke.hairline,
+                    ui.style().visuals.window_stroke.color,
+                ),
+                StrokeKind::Inside,
+            );
+            crate::styles::focus::draw_focus_ring(ui, &response, ui.active_theme().radius.sm);
+            let handle = Rect::from_center_size(
+                egui::pos2(rect.left() + rect.width() * f32::from(a) / 255.0, rect.center().y),
+                Vec2::new(4.0, rect.height()),
+            );
+            ui.painter().rect_filled(handle, 1.0, Color32::WHITE);
+            ui.painter().rect_stroke(
+                handle,
+                1.0,
+                Stroke::new(1.0, Color32::BLACK),
+                StrokeKind::Inside,
+            );
+            if response.is_pointer_button_down_on()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                changed = Some((t * 255.0).round() as u8);
+            }
+            let mut percent = (f32::from(a) / 2.55).round() as u8;
+            if ui
+                .add(egui::DragValue::new(&mut percent).range(0..=100).suffix("%"))
+                .changed()
+            {
+                changed = Some((f32::from(percent) * 2.55).round() as u8);
+            }
+        });
+        changed
+    }
+
+    /// The custom colour window: the colour and its hex, the saturation/value square and the hue
+    /// bar. The colour follows the edits at once; "Add" saves it and closes both windows.
+    fn draw_custom_colour(&mut self, ui: &mut Ui, current: [u8; 4]) -> Option<[u8; 4]> {
+        let mut picked = None;
+        let mut draft = self.draft_hsva(ui);
+        let gap = ui.active_theme().spacing.sm;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            let [r, g, b, _] = draft.to_srgba_unmultiplied();
+            let (preview, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+            let rounding = ui.active_theme().radius.sm;
+            ui.painter().rect_filled(preview, rounding, Color32::from_rgb(r, g, b));
+            ui.painter().rect_stroke(
+                preview,
+                rounding,
+                ui.style().visuals.window_stroke,
+                StrokeKind::Inside,
+            );
+
+            let id = self.id.with("hex");
+            let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+            if text.is_empty() {
+                text = hex([r, g, b, 255]);
+            }
+            let width = (ui.available_width() - 56.0 - gap).max(60.0);
+            let edit = ui.add(TextEdit::singleline(&mut text).desired_width(width));
+            if edit.changed() {
+                if let Some([r, g, b]) = parse_hex(&text) {
+                    draft = Hsva {
+                        a: 1.0,
+                        ..Hsva::from_srgb([r, g, b])
+                    };
+                }
+            } else if !edit.has_focus() {
+                text = hex([r, g, b, 255]);
+            }
+            ui.data_mut(|d| d.insert_temp(id, text));
+
+            if Button::new("Add").small().show(ui).clicked() {
+                let [r, g, b, _] = draft.to_srgba_unmultiplied();
+                add_saved_color(ui.ctx(), Color32::from_rgb(r, g, b));
+                picked = Some([r, g, b, current[3]]);
+                self.state.advanced_open = false;
+                self.state.is_open = false;
+            }
+        });
+        ui.add_space(gap);
+        let mut edited = false;
+        ui.horizontal(|ui| {
+            edited |= self.draw_sv_square(ui, &mut draft);
+            edited |= self.draw_hue_bar(ui, &mut draft);
+        });
+        if edited {
+            let [r, g, b, _] = draft.to_srgba_unmultiplied();
+            picked = Some([r, g, b, current[3]]);
         }
+        let [r, g, b, _] = draft.to_srgba_unmultiplied();
+        self.state.custom_color = Color32::from_rgb(r, g, b);
+        ui.data_mut(|d| d.insert_temp(self.id.with("draft"), draft));
+        picked
+    }
+
+    /// The saturation/value square of the custom colour window.
+    fn draw_sv_square(&self, ui: &mut Ui, hsva: &mut Hsva) -> bool {
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(SV_WIDTH, SV_HEIGHT), Sense::click_and_drag());
+        let [r, g, b, _] = Hsva {
+            s: 1.0,
+            v: 1.0,
+            a: 1.0,
+            h: hsva.h,
+        }
+        .to_srgba_unmultiplied();
+        let mut mesh = Mesh::default();
+        mesh.colored_vertex(rect.left_top(), Color32::WHITE);
+        mesh.colored_vertex(rect.right_top(), Color32::from_rgb(r, g, b));
+        mesh.colored_vertex(rect.left_bottom(), Color32::BLACK);
+        mesh.colored_vertex(rect.right_bottom(), Color32::BLACK);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 3, 2);
+        ui.painter().add(egui::Shape::mesh(mesh));
+        crate::styles::focus::draw_focus_ring(ui, &response, ui.active_theme().radius.sm);
+
+        let mut changed = false;
+        if response.is_pointer_button_down_on()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            hsva.s = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            hsva.v = 1.0 - ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+            changed = true;
+        }
+        let cursor = egui::pos2(
+            rect.left() + rect.width() * hsva.s,
+            rect.top() + rect.height() * (1.0 - hsva.v),
+        );
+        ui.painter()
+            .circle_stroke(cursor, 6.0, Stroke::new(1.0, Color32::BLACK));
+        ui.painter()
+            .circle_stroke(cursor, 5.0, Stroke::new(2.0, Color32::WHITE));
+        changed
+    }
+
+    /// The hue bar beside the square.
+    fn draw_hue_bar(&self, ui: &mut Ui, hsva: &mut Hsva) -> bool {
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(HUE_WIDTH, SV_HEIGHT), Sense::click_and_drag());
+        let mut mesh = Mesh::default();
+        for stop in 0..6 {
+            let (t0, t1) = (stop as f32 / 6.0, (stop + 1) as f32 / 6.0);
+            let (c0, c1) = (hue_color(t0 * 360.0), hue_color(t1 * 360.0));
+            let base = mesh.vertices.len() as u32;
+            let (y0, y1) = (rect.top() + rect.height() * t0, rect.top() + rect.height() * t1);
+            mesh.colored_vertex(egui::pos2(rect.left(), y0), c0);
+            mesh.colored_vertex(egui::pos2(rect.right(), y0), c0);
+            mesh.colored_vertex(egui::pos2(rect.left(), y1), c1);
+            mesh.colored_vertex(egui::pos2(rect.right(), y1), c1);
+            mesh.add_triangle(base, base + 1, base + 2);
+            mesh.add_triangle(base + 1, base + 3, base + 2);
+        }
+        ui.painter().add(egui::Shape::mesh(mesh));
+        crate::styles::focus::draw_focus_ring(ui, &response, ui.active_theme().radius.sm);
+
+        let mut changed = false;
+        if response.is_pointer_button_down_on()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            hsva.h = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+            changed = true;
+        }
+        let handle = Rect::from_center_size(
+            egui::pos2(rect.center().x, rect.top() + rect.height() * hsva.h),
+            Vec2::new(rect.width() + 2.0, 4.0),
+        );
+        ui.painter().rect_filled(handle, 1.0, Color32::WHITE);
+        ui.painter().rect_stroke(
+            handle,
+            1.0,
+            Stroke::new(1.0, Color32::BLACK),
+            StrokeKind::Inside,
+        );
+        changed
+    }
+
+    /// The colour the custom window edits: it keeps the hue of a grey and of a transparent one.
+    fn draft_hsva(&self, ui: &Ui) -> Hsva {
+        let id = self.id.with("draft");
+        ui.data(|d| d.get_temp::<Hsva>(id)).unwrap_or_else(|| {
+            let [r, g, b, _] = self.state.custom_color.to_srgba_unmultiplied();
+            Hsva {
+                a: 1.0,
+                ..Hsva::from_srgb([r, g, b])
+            }
+        })
     }
 }
 
 /// `#RRGGBB` for the colour without its alpha.
 fn hex([r, g, b, _]: [u8; 4]) -> String {
     format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+/// The RGB of a `#RRGGBB` or `RRGGBB` field, once it holds all six digits.
+fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let digits = text.trim().trim_start_matches('#');
+    if digits.len() != 6 {
+        return None;
+    }
+    let value = u32::from_str_radix(digits, 16).ok()?;
+    Some([
+        (value >> 16) as u8,
+        (value >> 8) as u8,
+        value as u8,
+    ])
+}
+
+/// The full-saturation, full-value colour at `degrees` of the hue bar.
+fn hue_color(degrees: f32) -> Color32 {
+    let [r, g, b, _] = Hsva {
+        h: degrees / 360.0,
+        s: 1.0,
+        v: 1.0,
+        a: 1.0,
+    }
+    .to_srgba_unmultiplied();
+    Color32::from_rgb(r, g, b)
+}
+
+/// The colours the user saved: one palette for every picker of the session.
+fn saved_colors(ctx: &egui::Context) -> Vec<Color32> {
+    ctx.data(|d| d.get_temp::<Vec<Color32>>(Id::unique("egui_charts_saved_colours")))
+        .unwrap_or_default()
+}
+
+/// Saves `color` at the end of the palette, dropping the oldest beyond its cells.
+fn add_saved_color(ctx: &egui::Context, color: Color32) {
+    let mut saved = saved_colors(ctx);
+    saved.retain(|saved| *saved != color);
+    saved.push(color);
+    let limit = SAVED_COLOR_ROWS * 10 - 1;
+    if saved.len() > limit {
+        saved.drain(..saved.len() - limit);
+    }
+    ctx.data_mut(|d| d.insert_temp(Id::unique("egui_charts_saved_colours"), saved));
 }
 
 #[cfg(test)]
@@ -675,56 +959,69 @@ pub(crate) mod tests {
             .unwrap_or_else(|| panic!("no text starts with {prefix:?}"))
     }
 
-    /// Opens the custom editor of an open popup whose colour paints as `paint`: clicks the Hex
-    /// row, then the editor's button below it. `frame` runs one frame with the given events and
-    /// returns its shapes, as this does with the editor open.
-    pub(crate) fn open_custom_editor(
+    /// Opens the custom colour window of the open popup through its "+" cell.
+    pub(crate) fn open_custom_window(
         frame: &mut impl FnMut(Vec<Event>) -> Vec<Shape>,
-        paint: Color32,
     ) -> Vec<Shape> {
+        // A dialog places itself on its first frames; the popup follows it.
         frame(vec![]);
         let shapes = frame(vec![]);
-        frame(click(text_pos(&shapes, "Hex")));
-        let shapes = frame(vec![]);
-        let hex = text_pos(&shapes, "Hex");
-        let editor = shapes
-            .iter()
-            .find_map(|s| match s {
-                Shape::Rect(r) if r.fill == paint && r.rect.top() > hex.y => Some(r.rect.center()),
-                _ => None,
-            })
-            .expect("the custom editor shows the colour");
-        frame(click(editor));
+        frame(click(text_pos(&shapes, "+")));
         frame(vec![])
     }
 
-    /// Drags the alpha slider of the open custom editor through `path`, one frame for each
-    /// opacity, from a press on the first to a release on the last.
+    /// Opens the custom colour window, types `hex` into its field and clicks Add.
+    pub(crate) fn add_custom_colour(
+        frame: &mut impl FnMut(Vec<Event>) -> Vec<Shape>,
+        hex: &str,
+    ) {
+        let shapes = open_custom_window(frame);
+        frame(click(text_pos(&shapes, "#")));
+        frame(vec![Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }]);
+        frame(vec![Event::Text(hex.to_owned())]);
+        let shapes = frame(vec![]);
+        frame(click(text_pos(&shapes, "Add")));
+    }
+
+    /// Drags the opacity slider of the open popup through `path`, one frame for each opacity,
+    /// from a press on the first to a release on the last.
     pub(crate) fn drag_alpha(
         frame: &mut impl FnMut(Vec<Event>) -> Vec<Shape>,
-        shapes: &[Shape],
         path: &[u8],
     ) {
-        // The alpha slider is the last gradient the editor paints.
-        let slider = shapes
-            .iter()
-            .rev()
-            .find_map(|s| match s {
-                Shape::Rect(r) if r.brush.is_some() && r.rect.width() > 200.0 => Some(r.rect),
-                _ => None,
-            })
-            .expect("the editor shows an alpha slider");
-        let at = |alpha: u8| {
+        // The opacity slider is the wide, short gradient the popup paints.
+        let slider = |shapes: &[Shape]| {
+            shapes
+                .iter()
+                .filter_map(|s| match s {
+                    Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .find(|rect| rect.width() > 100.0 && rect.height() < 40.0)
+                .expect("the popup shows an opacity slider")
+        };
+        let at = |slider: Rect, alpha: u8| {
             Pos2::new(
                 slider.left() + slider.width() * f32::from(alpha) / 255.0,
                 slider.center().y,
             )
         };
-        let (first, last) = (at(path[0]), at(path[path.len() - 1]));
-        frame(vec![Event::PointerMoved(first), button(first, true)]);
+        // A dialog places itself on its first frames; the popup follows it.
+        frame(vec![]);
+        let mut shapes = frame(vec![]);
+        let first = at(slider(&shapes), path[0]);
+        shapes = frame(vec![Event::PointerMoved(first), button(first, true)]);
         for &alpha in &path[1..] {
-            frame(vec![Event::PointerMoved(at(alpha))]);
+            let at = at(slider(&shapes), alpha);
+            shapes = frame(vec![Event::PointerMoved(at)]);
         }
+        let last = at(slider(&shapes), path[path.len() - 1]);
         frame(vec![button(last, false)]);
     }
 
@@ -756,13 +1053,13 @@ pub(crate) mod tests {
             output.drop_without_applying_deltas();
             shapes
         };
-        let shapes = open_custom_editor(&mut frame, colour);
-        drag_alpha(&mut frame, &shapes, &[51, 20, 2, 20, 51]);
+        frame(vec![]);
+        drag_alpha(&mut frame, &[51, 20, 2, 20, 51]);
         assert_eq!(state.sel_color, colour);
     }
 
     #[test]
-    fn hex_row_opens_from_the_current_colour_and_escape_resets_the_popup() {
+    fn the_plus_opens_the_custom_colour_window_and_escape_closes_both() {
         for default_state in [false, true] {
             let ctx = Context::default();
             let current = Color32::from_rgb(12, 34, 56);
@@ -775,7 +1072,6 @@ pub(crate) mod tests {
                 ColorPickerState::new(current)
             };
             let mut frame = |events: Vec<Event>| {
-                let mut hex_row = Rect::NOTHING;
                 let mut well = Rect::NOTHING;
                 let output = ctx.run_ui(
                     RawInput {
@@ -791,41 +1087,56 @@ pub(crate) mod tests {
                         ColorPicker::new(&mut state, "picker-test").show(ui);
                     },
                 );
-                for shape in &output.shapes {
-                    if let egui::Shape::Text(text) = &shape.shape
-                        && text.galley.job.text == "Hex"
-                    {
-                        hex_row = text.visual_bounding_rect();
-                    }
-                }
+                let shapes: Vec<_> = output.shapes.iter().map(|s| s.shape.clone()).collect();
                 output.drop_without_applying_deltas();
-                (
-                    well,
-                    hex_row,
-                    state.clone(),
-                    ctx.input(|i| i.key_pressed(Key::Escape)),
-                )
+                (well, shapes, state.clone())
             };
-            let (well, _, _, _) = frame(vec![]);
+            let (well, _, _) = frame(vec![]);
             frame(click(well.center()));
-            let (_, row, _, _) = frame(vec![]);
-            assert!(row.is_finite());
-            frame(click(row.center()));
-            let (_, _, state, _) = frame(vec![]);
-            assert!(state.is_open && state.custom_mode, "Hex closed the popup");
+            let (_, shapes, _) = frame(vec![]);
+            frame(click(text_pos(&shapes, "+")));
+            let (_, shapes, state) = frame(vec![]);
+            assert!(state.is_open && state.advanced_open, "+ closed the popup");
             assert_eq!(state.custom_color, current);
-            let (_, _, state, escape) = frame(vec![Event::Key {
+            assert!(
+                shapes
+                    .iter()
+                    .any(|s| matches!(s, Shape::Text(t) if t.galley.job.text.starts_with('#'))),
+                "the custom window shows the colour's hex"
+            );
+
+            let (_, _, state) = frame(vec![Event::Key {
                 key: Key::Escape,
                 physical_key: None,
                 pressed: true,
                 repeat: false,
                 modifiers: Modifiers::NONE,
             }]);
-            assert!(!state.is_open && !state.custom_mode);
-            assert!(!escape, "Escape must be consumed");
-            let (_, _, state, _) = frame(click(well.center()));
-            assert!(state.is_open && !state.custom_mode);
+            assert!(!state.is_open && !state.advanced_open);
+            assert!(!ctx.input(|i| i.key_pressed(Key::Escape)), "Escape must be consumed");
+            let (_, _, state) = frame(click(well.center()));
+            assert!(state.is_open && !state.advanced_open);
         }
+    }
+
+    /// A colour added in the custom window joins the palette every picker of the session shows.
+    #[test]
+    fn a_custom_colour_joins_the_saved_palette_of_every_picker() {
+        let ctx = Context::default();
+        let colour = Color32::from_rgb(229, 112, 126);
+        add_saved_color(&ctx, colour);
+        assert_eq!(saved_colors(&ctx), vec![colour]);
+
+        let mut state = ColorPickerState::new(Color32::BLACK);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            ColorPicker::new(&mut state, "other").draw_saved_colors(ui);
+        });
+        let shown = output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Rect(r) if r.fill == colour));
+        output.drop_without_applying_deltas();
+        assert!(shown, "another picker is missing the saved colour");
     }
 
     #[test]

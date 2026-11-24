@@ -1124,6 +1124,8 @@ impl Terminal {
         if index == self.layouts.tab {
             return;
         }
+        // The drawing tools' current settings are shared by every layout.
+        let current = self.chart().drawings().tool_current.clone();
         // A tab is kept as it is left, so that it comes back after a restart.
         refresh_tab_market(&self.charts, &mut self.layouts.tabs[self.layouts.tab]);
         self.save_tab();
@@ -1141,6 +1143,9 @@ impl Terminal {
             layout: std::mem::replace(&mut self.layout, next.layout),
             active: std::mem::replace(&mut self.active, next.active),
         });
+        for chart in &mut self.charts {
+            chart.drawings_mut().tool_current = current.clone();
+        }
         self.layouts.tab = index;
         self.layout.set_active(self.active);
         refresh_tab_market(&self.charts, &mut self.layouts.tabs[index]);
@@ -1329,6 +1334,10 @@ impl Terminal {
             .cloned()
             .unwrap_or_else(|| self.theme.clone());
         let registry = source.drawings().registry.clone();
+        let (defaults, current) = (
+            source.drawings().tool_defaults.clone(),
+            source.drawings().tool_current.clone(),
+        );
         let chart = ChartBuilder::new()
             .with_feed(self.feed.clone())
             .with_symbol(&symbol)
@@ -1338,6 +1347,9 @@ impl Terminal {
             .build();
         self.layout_stop_replay();
         self.charts = vec![chart];
+        let manager = self.charts[0].drawings_mut();
+        manager.tool_defaults = defaults;
+        manager.tool_current = current;
         self.layout = ChartLayout::default();
         self.active = 0;
         self.layout.set_active(0);
@@ -1470,15 +1482,19 @@ impl Terminal {
     /// Shows `charts` in the slots their stored layout arranges, at its sizes.
     fn install_charts(&mut self, charts: Vec<Chart>, layout: &SavedLayout) {
         self.layout_stop_replay();
-        // The drawing tool defaults come from the settings, not from a layout.
-        let defaults = self
-            .charts
-            .first()
-            .map(|chart| chart.drawings().tool_defaults.clone())
-            .unwrap_or_default();
+        // The drawing tool settings come from the settings, not from a layout.
+        let (defaults, current) = {
+            let drawings = self.chart().drawings();
+            (
+                drawings.tool_defaults.clone(),
+                drawings.tool_current.clone(),
+            )
+        };
         self.charts = charts;
         for chart in &mut self.charts {
-            chart.drawings_mut().tool_defaults = defaults.clone();
+            let manager = chart.drawings_mut();
+            manager.tool_defaults = defaults.clone();
+            manager.tool_current = current.clone();
         }
         // A copy drops a divider drag in progress, which would overwrite the restored sizes.
         self.layout = self.layout.clone();
@@ -1685,7 +1701,9 @@ mod tests {
     use crate::test_support::{MemoryStorage, SIZE, TestFeed, click, frame, key};
     use egui::{Key, Modifiers};
     use egui_charts::config::CrosshairStyle;
-    use egui_charts::drawings::{ChartPoint, Drawing, DrawingToolType, ToolAvailability};
+    use egui_charts::drawings::{
+        ChartPoint, Drawing, DrawingTemplate, DrawingToolType, ToolAvailability,
+    };
     use egui_charts::model::ChartType;
     use egui_charts::services::StoreKind;
     use egui_charts::studies::{CustomIndicator, IndicatorFactory, InputValue, RSI, SMA};
@@ -1998,6 +2016,39 @@ mod tests {
         terminal.set_grid(ChartLayoutMode::Four);
         terminal.activate_slot(3);
         assert_eq!(terminal.chart().config().candle_width, 0.8);
+    }
+
+    /// The drawing tools' current settings are global: a tab shown next starts from the ones the
+    /// tab on show was left with, and so does a new tab.
+    #[test]
+    fn the_tabs_share_the_drawing_tools_current_settings() {
+        let mut terminal = Terminal::new(Arc::new(TestFeed)).with_symbol("AAPL");
+        let line = Drawing::new(0, DrawingToolType::TrendLine);
+        let mut current = DrawingTemplate::from_drawing(&line);
+        current.settings.stroke_width = 5.0;
+        terminal
+            .chart_mut()
+            .drawings_mut()
+            .tool_current
+            .insert(DrawingToolType::TrendLine, current);
+        assert!(terminal.new_layout(Some("Second".into())));
+        let width = |terminal: &Terminal| {
+            terminal.chart().drawings().tool_current[&DrawingToolType::TrendLine]
+                .settings
+                .stroke_width
+        };
+        assert_eq!(width(&terminal), 5.0);
+
+        // An edit in the second tab is the first one's next settings too.
+        let mut edited = DrawingTemplate::from_drawing(&line);
+        edited.settings.stroke_width = 7.0;
+        terminal
+            .chart_mut()
+            .drawings_mut()
+            .tool_current
+            .insert(DrawingToolType::TrendLine, edited);
+        terminal.select_layout(0);
+        assert_eq!(width(&terminal), 7.0);
     }
 
     #[test]

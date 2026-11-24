@@ -241,6 +241,9 @@ pub struct DrawingManager {
     /// Per-tool defaults, exportable with serde for host-owned application storage.
     /// New drawings use these properties without copying geometry, identity or layer.
     pub tool_defaults: std::collections::HashMap<DrawingToolType, super::DrawingTemplate>,
+    /// The settings each tool starts from next, set by the last edit applied to a drawing of it.
+    /// Until one is kept, and again once it is cleared, new drawings use [`Self::tool_defaults`].
+    pub tool_current: std::collections::HashMap<DrawingToolType, super::DrawingTemplate>,
     /// All completed drawings on the chart.
     pub drawings: Vec<Drawing>,
     /// Currently active drawing tool, or `None` for selection/pointer mode.
@@ -352,6 +355,7 @@ impl DrawingManager {
             active_custom_tool: None,
             drawings: Vec::new(),
             tool_defaults: Default::default(),
+            tool_current: Default::default(),
             active_tool: None,
             curr_drawing: None,
             preview_point: false,
@@ -759,13 +763,23 @@ impl DrawingManager {
 
     /// A new drawing of `tool` in its default style: the tool's own, recoloured by
     /// [`DrawingManagerOptions::default_color`] when set, then the default saved for the tool.
-    pub fn new_drawing(&self, id: usize, tool: DrawingToolType) -> Drawing {
+    pub fn default_drawing(&self, id: usize, tool: DrawingToolType) -> Drawing {
         let mut drawing = match self.options.default_color {
             Some(color) => Drawing::with_color(id, tool, color),
             None => Drawing::new(id, tool),
         };
         if let Some(defaults) = self.tool_defaults.get(&tool) {
             let _ = defaults.apply_to(&mut drawing);
+        }
+        drawing
+    }
+
+    /// A new drawing of `tool` in the settings its last edit left, or in its defaults when none
+    /// were kept.
+    pub fn new_drawing(&self, id: usize, tool: DrawingToolType) -> Drawing {
+        let mut drawing = self.default_drawing(id, tool);
+        if let Some(current) = self.tool_current.get(&tool) {
+            let _ = current.apply_to(&mut drawing);
         }
         drawing
     }

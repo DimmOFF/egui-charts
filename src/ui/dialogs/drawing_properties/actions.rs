@@ -158,12 +158,17 @@ impl DrawingProps {
                     *drawing = edited.clone();
                 }
             });
-            // The settings just applied are what the tool's next drawing starts from, as the
-            // terminal keeps them with the user's settings.
+            // The settings just applied are what the tool starts from next time; its saved
+            // defaults change only when the user saves them, which also drops those settings.
             if let Some(drawing) = manager.drawings.iter().find(|d| d.id == id.0) {
-                let mut defaults = DrawingTemplate::from_drawing(drawing);
-                defaults.settings.visible = true;
-                manager.tool_defaults.insert(drawing.tool_type, defaults);
+                let mut current = DrawingTemplate::from_drawing(drawing);
+                current.settings.visible = true;
+                if self.save_as_default {
+                    manager.tool_defaults.insert(drawing.tool_type, current);
+                    manager.tool_current.remove(&drawing.tool_type);
+                } else {
+                    manager.tool_current.insert(drawing.tool_type, current);
+                }
             }
         });
         Ok(())
@@ -1238,36 +1243,60 @@ mod tests {
         assert_eq!(got, want);
     }
 
-    /// Editing a drawing's settings leaves them as the tool's defaults, so its next drawing
-    /// starts from the settings the user picked last instead of the factory ones.
+    /// An applied edit is the tool's current settings: its next drawing starts from them, while
+    /// the saved defaults stay until the user saves them.
     #[test]
-    fn an_edit_sets_the_defaults_of_its_tool() {
+    fn an_edit_is_the_current_settings_of_its_tool() {
         use crate::model::BarData;
 
         let mut chart = Chart::new(BarData::new());
-        let untouched = chart
+        let defaults = chart
             .drawings()
-            .new_drawing(10, DrawingToolType::HorizontalLine)
-            .stroke_width;
+            .default_drawing(0, DrawingToolType::TrendLine);
         let mut drawing = Drawing::new(7, DrawingToolType::TrendLine);
         drawing.stroke_width = 2.0;
         chart.drawings_mut().drawings.push(drawing);
         let props = DrawingProps::from_drawing(&chart.drawings().drawings[0], &chart);
-        DrawingProps {
+        let edited = DrawingProps {
             line_width: 5.0,
-            ..props
+            ..props.clone()
+        };
+        edited.apply_to_chart(DrawingId(7), &mut chart).unwrap();
+
+        assert_eq!(
+            chart
+                .drawings()
+                .new_drawing(9, DrawingToolType::TrendLine)
+                .stroke_width,
+            5.0
+        );
+        assert_eq!(
+            chart
+                .drawings()
+                .default_drawing(10, DrawingToolType::TrendLine)
+                .stroke_width,
+            defaults.stroke_width,
+            "the defaults stay as they were"
+        );
+
+        // Saving the edit as the default makes it the default and drops the current settings.
+        DrawingProps {
+            save_as_default: true,
+            ..edited
         }
         .apply_to_chart(DrawingId(7), &mut chart)
         .unwrap();
-
-        let next = chart.drawings().new_drawing(9, DrawingToolType::TrendLine);
-        assert_eq!(next.stroke_width, 5.0);
-        let other = chart
-            .drawings()
-            .new_drawing(11, DrawingToolType::HorizontalLine);
         assert_eq!(
-            other.stroke_width, untouched,
-            "only the edited tool takes the new settings"
+            chart.drawings().tool_defaults[&DrawingToolType::TrendLine]
+                .settings
+                .stroke_width,
+            5.0
+        );
+        assert!(
+            !chart
+                .drawings()
+                .tool_current
+                .contains_key(&DrawingToolType::TrendLine)
         );
     }
 

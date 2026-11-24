@@ -75,6 +75,15 @@ impl Terminal {
         }
     }
 
+    /// Gives every chart the drawing tools' current settings of the active one: they are shared
+    /// by every layout and chart.
+    pub(super) fn share_tool_current(&mut self) {
+        let current = self.chart().drawings().tool_current.clone();
+        for chart in &mut self.charts {
+            chart.drawings_mut().tool_current = current.clone();
+        }
+    }
+
     pub(super) fn drawings_poll(&mut self, ctx: &egui::Context) {
         // A colour picker drag ends, as one edit, when the pointer is released.
         if self.drawings.colour_drag && !ctx.input(|i| i.pointer.any_down()) {
@@ -194,18 +203,12 @@ impl Terminal {
     pub(super) fn drawings_settings(&mut self, settings: &mut UserSettings, direction: Direction) {
         match direction {
             Direction::Load => {
-                let defaults: Vec<_> = settings
-                    .drawing_defaults
-                    .iter()
-                    .filter_map(|(tool, template)| {
-                        Some((
-                            serde_json::from_value::<DrawingToolType>(tool.clone().into()).ok()?,
-                            serde_json::from_value::<DrawingTemplate>(template.clone()).ok()?,
-                        ))
-                    })
-                    .collect();
+                let defaults = templates_from_settings(&settings.drawing_defaults);
+                let current = templates_from_settings(&settings.drawing_current);
                 for chart in &mut self.charts {
-                    chart.drawings_mut().tool_defaults = defaults.iter().cloned().collect();
+                    let manager = chart.drawings_mut();
+                    manager.tool_defaults = defaults.clone();
+                    manager.tool_current = current.clone();
                 }
                 let toolbar = &mut self.drawings.toolbar.state;
                 toolbar.favorites = settings.drawing_favorites.clone();
@@ -226,19 +229,10 @@ impl Terminal {
                     toolbar.floating_pos.map(|pos| (pos.x, pos.y));
                 settings.drawing_favorites_anchored_bottom = toolbar.floating_anchored_bottom;
                 settings.magnet_hint_dismissed = toolbar.magnet_hint_dismissed;
-                settings.drawing_defaults = self
-                    .chart()
-                    .drawings()
-                    .tool_defaults
-                    .iter()
-                    .filter_map(|(tool, template)| {
-                        let serde_json::Value::String(tool) = serde_json::to_value(tool).ok()?
-                        else {
-                            return None;
-                        };
-                        Some((tool, serde_json::to_value(template).ok()?))
-                    })
-                    .collect();
+                settings.drawing_defaults =
+                    templates_to_settings(&self.chart().drawings().tool_defaults);
+                settings.drawing_current =
+                    templates_to_settings(&self.chart().drawings().tool_current);
             }
         }
     }
@@ -405,7 +399,8 @@ impl Terminal {
                 manager.stay_in_drawing_mode = !manager.stay_in_drawing_mode;
             }
             DrawingToolbarAction::ColorChanged(rgba) => {
-                // The colour becomes the active tool's saved default; other tools keep theirs.
+                // The colour becomes the active tool's current one, which its next drawing takes;
+                // the saved default changes only when the user saves it.
                 let manager = chart.drawings_mut();
                 if let Some(tool) = manager.active_tool() {
                     let saved = manager.new_drawing(0, tool);
@@ -441,7 +436,7 @@ impl Terminal {
                         }
                     }
                     manager
-                        .tool_defaults
+                        .tool_current
                         .insert(tool, DrawingTemplate::from_drawing(&drawing));
                 }
             }
@@ -731,6 +726,37 @@ impl Terminal {
     }
 }
 
+/// The per-tool templates as settings, keyed by the tool names storage uses.
+fn templates_to_settings(
+    templates: &std::collections::HashMap<DrawingToolType, DrawingTemplate>,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    templates
+        .iter()
+        .filter_map(|(tool, template)| {
+            let serde_json::Value::String(tool) = serde_json::to_value(tool).ok()? else {
+                return None;
+            };
+            Some((tool, serde_json::to_value(template).ok()?))
+        })
+        .collect()
+}
+
+/// The templates saved in the settings, keyed by the tools they belong to; unknown ones are left
+/// out.
+fn templates_from_settings(
+    saved: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> std::collections::HashMap<DrawingToolType, DrawingTemplate> {
+    saved
+        .iter()
+        .filter_map(|(tool, template)| {
+            Some((
+                serde_json::from_value::<DrawingToolType>(tool.clone().into()).ok()?,
+                serde_json::from_value::<DrawingTemplate>(template.clone()).ok()?,
+            ))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::{SIZE, TestFeed, frame};
@@ -847,6 +873,7 @@ mod tests {
             for saved in [false, true] {
                 let manager = terminal.chart_mut().drawings_mut();
                 manager.tool_defaults.clear();
+                manager.tool_current.clear();
                 manager.options.default_color = Some(host);
                 manager.set_active_tool(Some(tool));
                 if saved {
@@ -877,7 +904,7 @@ mod tests {
                         egui_charts::model::LineStyle::Solid
                     }
                 );
-                assert_eq!(terminal.chart().drawings().tool_defaults.len(), 1);
+                assert_eq!(terminal.chart().drawings().tool_current.len(), 1);
             }
         }
     }
@@ -920,6 +947,7 @@ mod tests {
         for tool in [DrawingToolType::TextLabel, DrawingToolType::AnchoredText] {
             let manager = terminal.chart_mut().drawings_mut();
             manager.tool_defaults.clear();
+            manager.tool_current.clear();
             manager.options.default_color = None;
             manager.set_active_tool(Some(tool));
             run(&mut terminal, DrawingToolbarAction::ColorChanged(grey));
@@ -932,6 +960,7 @@ mod tests {
         for tool in [DrawingToolType::TextLabel, DrawingToolType::AnchoredText] {
             let manager = terminal.chart_mut().drawings_mut();
             manager.tool_defaults.clear();
+            manager.tool_current.clear();
             manager.options.default_color = Some(grey);
             manager.set_active_tool(Some(tool));
             run(&mut terminal, DrawingToolbarAction::ColorChanged(red));
@@ -944,6 +973,7 @@ mod tests {
         for saved in [false, true] {
             let manager = terminal.chart_mut().drawings_mut();
             manager.tool_defaults.clear();
+            manager.tool_current.clear();
             manager.options.default_color = None;
             manager.set_active_tool(Some(DrawingToolType::PriceLabel));
             if saved {
@@ -1734,6 +1764,13 @@ mod tests {
                 .drawings_mut()
                 .tool_defaults
                 .insert(DrawingToolType::TrendLine, template);
+            let mut current = DrawingTemplate::from_drawing(&line(0));
+            current.settings.stroke_width = 6.0;
+            terminal
+                .chart_mut()
+                .drawings_mut()
+                .tool_current
+                .insert(DrawingToolType::TrendLine, current);
             let draw = |terminal: &mut Terminal| {
                 terminal
                     .chart_mut()
@@ -1770,6 +1807,11 @@ mod tests {
             assert_eq!(
                 defaults[&DrawingToolType::TrendLine].settings.stroke_width,
                 4.0
+            );
+            let current = &restored.chart().drawings().tool_current;
+            assert_eq!(
+                current[&DrawingToolType::TrendLine].settings.stroke_width,
+                6.0
             );
         }
     }

@@ -184,6 +184,10 @@ impl Terminal {
     /// Makes chart slot `index` the active one, which the toolbars and menus act on.
     pub(super) fn activate_slot(&mut self, index: usize) {
         if index < self.charts.len() {
+            // The drawing tools' current settings follow the chart the user works on.
+            if index != self.active {
+                self.share_tool_current();
+            }
             self.active = index;
             self.layout.set_active(index);
         }

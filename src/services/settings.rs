@@ -121,6 +121,10 @@ pub struct UserSettings {
     /// its `DrawingTemplate`. A tool without an entry starts with
     /// the built-in defaults.
     pub drawing_defaults: BTreeMap<String, serde_json::Value>,
+    /// The properties the last edit left each drawing tool with, keyed by tool, as the JSON of
+    /// its `DrawingTemplate`. New drawings use them over [`Self::drawing_defaults`]; a tool
+    /// without an entry starts with its defaults.
+    pub drawing_current: BTreeMap<String, serde_json::Value>,
     /// The watchlists, in order.
     pub watchlists: Vec<Watchlist>,
     /// The market heatmap's universe, size metric and colour metric.
@@ -167,6 +171,7 @@ impl Default for UserSettings {
             hidden_intervals: Vec::new(),
             chart_type_favorites: Vec::new(),
             drawing_defaults: BTreeMap::new(),
+            drawing_current: BTreeMap::new(),
             watchlists: Vec::new(),
             market_heatmap: MarketHeatmapSelection::default(),
             replay_session: None,

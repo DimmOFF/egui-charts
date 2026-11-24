@@ -96,8 +96,9 @@ impl DrawingPropertiesDialog {
             drawing.tool_type.as_str().into(),
             DrawingProps::from_drawing(drawing, chart),
         );
+        // Reset to defaults returns to the tool's defaults, not to the settings last used.
         self.default_template = Some(DrawingTemplate::from_drawing(
-            &chart.drawings().new_drawing(0, drawing.tool_type),
+            &chart.drawings().default_drawing(0, drawing.tool_type),
         ));
         // The built-in factory cannot apply a template carrying a custom tool's identity.
         if drawing.custom_tool.is_some()
@@ -136,10 +137,11 @@ impl DrawingPropertiesDialog {
                         && let Some(mut template) = self.current_template()
                     {
                         template.settings.visible = true;
-                        chart
-                            .drawings_mut()
-                            .tool_defaults
-                            .insert(template.settings.tool_type, template.clone());
+                        let manager = chart.drawings_mut();
+                        let tool = template.settings.tool_type;
+                        manager.tool_defaults.insert(tool, template.clone());
+                        // New drawings take the default just saved, not the last edit.
+                        manager.tool_current.remove(&tool);
                         self.default_template = Some(template);
                         self.props.save_as_default = false;
                     }

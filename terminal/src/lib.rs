@@ -128,10 +128,9 @@ pub struct Terminal {
 
 impl Terminal {
     /// Controls whose feature the terminal does not perform yet. They stay hidden.
-    const DEFERRED: [Control; 21] = [
+    const DEFERRED: [Control; 20] = [
         Control::Alerts,
         Control::Trading,
-        Control::Replay,
         Control::Layouts,
         Control::Templates,
         Control::Compare,

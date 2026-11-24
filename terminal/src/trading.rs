@@ -65,6 +65,7 @@ struct StripClick {
     tab: Option<Tab>,
     minimise: bool,
     maximise: bool,
+    close: bool,
 }
 
 #[derive(Default)]
@@ -447,6 +448,9 @@ impl Terminal {
         if click.maximise {
             self.toggle_dock(Dock::Maximised);
         }
+        if click.close {
+            self.trading.dock = Dock::Closed;
+        }
         if clear {
             self.trading.strategy_report = Some(None);
         }
@@ -629,14 +633,20 @@ fn show_strip(
         x = rect.right() + 34.0;
     }
     // Buttons 23 points apart, the last ending 15 points from the edge.
-    let maximise = pos2(strip.right() - 15.0 - 8.0, strip.center().y);
+    let close = pos2(strip.right() - 15.0 - 8.0, strip.center().y);
+    let maximise = close - vec2(23.0, 0.0);
     let minimise = maximise - vec2(23.0, 0.0);
+    // The open account panel shows its own minimise and maximise, but not a close.
     let buttons = if expanded && selected == Tab::Account {
-        &[][..]
+        vec![(close, "Close panel")]
     } else {
-        &[(minimise, "Minimize panel"), (maximise, "Maximize panel")][..]
+        vec![
+            (minimise, "Minimize panel"),
+            (maximise, "Maximize panel"),
+            (close, "Close panel"),
+        ]
     };
-    for &(centre, name) in buttons {
+    for (centre, name) in buttons {
         let rect = egui::Rect::from_center_size(centre, vec2(22.0, 22.0));
         let label = l10n::text(ui.ctx(), name);
         let response = ui
@@ -652,7 +662,7 @@ fn show_strip(
             let bar = [centre - vec2(7.0, 0.0), centre + vec2(7.0, 0.0)];
             painter.line_segment(bar, egui::Stroke::new(1.5, color));
             click.minimise = response.clicked();
-        } else {
+        } else if centre == maximise {
             painter.rect_stroke(
                 egui::Rect::from_center_size(centre, vec2(16.0, 16.0)),
                 3.0,
@@ -660,6 +670,18 @@ fn show_strip(
                 egui::StrokeKind::Inside,
             );
             click.maximise = response.clicked();
+        } else {
+            let stroke = egui::Stroke::new(1.5, color);
+            for side in [-1.0, 1.0] {
+                painter.line_segment(
+                    [
+                        centre + vec2(side * 5.0, -5.0),
+                        centre + vec2(-side * 5.0, 5.0),
+                    ],
+                    stroke,
+                );
+            }
+            click.close = response.clicked();
         }
     }
     if expanded {
@@ -1219,5 +1241,13 @@ mod tests {
             "a finished run marks the chart"
         );
         assert!(terminal.trading.tester.report().is_some());
+        // The strip's close button hides the dock, whichever panel it shows.
+        let close = frame(&mut terminal, SIZE, vec![])
+            .text_at("Close panel")
+            .expect("the close button");
+        click(&mut terminal, SIZE, close);
+        let closed = frame(&mut terminal, SIZE, vec![]);
+        assert_eq!(terminal.trading.dock, Dock::Closed);
+        assert!(closed.text_at("Strategy Tester").is_none());
     }
 }

@@ -75,6 +75,7 @@ impl DrawingToolbar {
 
         let mut new_selection = None;
         let mut moved = Vec2::ZERO;
+        let mut tool_rects = Vec::with_capacity(tools.len());
         let area = egui::Area::new(Id::NULL.with("floating_drawing_toolbar"))
             .enabled(ui.is_enabled())
             .current_pos(self.state.floating_pos.unwrap_or(position))
@@ -86,13 +87,15 @@ impl DrawingToolbar {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             moved = Self::strip_grip(ui);
-                            for tool in tools {
+                            for &tool in &tools {
                                 let is_sel = self.state.sel_tool == Some(tool);
                                 let enabled = self.registry.availability(tool).enabled;
                                 let (rect, response) = ui.allocate_exact_size(
                                     Vec2::splat(DESIGN_TOKENS.sizing.button_md),
-                                    Sense::click(),
+                                    Sense::click_and_drag(),
                                 );
+                                response.dnd_set_drag_payload(tool);
+                                tool_rects.push((tool, rect));
                                 let translated_label = l10n::text(ui.ctx(), tool.as_str());
                                 response.widget_info(|| {
                                     egui::WidgetInfo::selected(
@@ -178,6 +181,29 @@ impl DrawingToolbar {
             ui.ctx().request_repaint();
         }
 
+        // A favourite dragged along the strip lands where the pointer left it.
+        if let Some(dragged) = egui::DragAndDrop::payload::<DrawingToolType>(ui.ctx())
+            && let Some(pointer) = ui.ctx().pointer_interact_pos()
+            && area.response.rect.contains(pointer)
+        {
+            let edge = drop_edge(&tool_rects, *dragged, pointer.x, area.response.rect);
+            ui.ctx()
+                .layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    Id::NULL.with("favorite_drop_edge"),
+                ))
+                .line_segment(
+                    [
+                        egui::pos2(edge, area.response.rect.top() + 2.0),
+                        egui::pos2(edge, area.response.rect.bottom() - 2.0),
+                    ],
+                    egui::Stroke::new(2.0, ui.active_theme().ui.accent),
+                );
+            if let Some(dropped) = area.response.dnd_release_payload::<DrawingToolType>() {
+                reorder_favorites(&mut self.state.favorites, &tool_rects, *dropped, pointer.x);
+            }
+        }
+
         self.apply_pick(new_selection?)
     }
 
@@ -204,5 +230,85 @@ impl DrawingToolbar {
             }
         }
         response.drag_delta()
+    }
+}
+
+/// Where a dragged favourite would land among the visible `rects`, skipping the dragged one.
+fn drop_edge(rects: &[(DrawingToolType, Rect)], dragged: DrawingToolType, x: f32, strip: Rect) -> f32 {
+    let mut edge = strip.left() + 4.0;
+    for (tool, rect) in rects {
+        if *tool == dragged {
+            continue;
+        }
+        if x < rect.center().x {
+            return rect.left();
+        }
+        edge = rect.right();
+    }
+    edge
+}
+
+/// Moves `dragged` in `favorites` to where the pointer `x` places it among the visible tools.
+fn reorder_favorites(
+    favorites: &mut Vec<DrawingToolType>,
+    rects: &[(DrawingToolType, Rect)],
+    dragged: DrawingToolType,
+    x: f32,
+) {
+    let Some(from) = favorites.iter().position(|tool| *tool == dragged) else {
+        return;
+    };
+    let next = rects
+        .iter()
+        .filter(|(tool, _)| *tool != dragged)
+        .find(|(_, rect)| x < rect.center().x)
+        .map(|(tool, _)| *tool);
+    favorites.remove(from);
+    let at = match next {
+        Some(tool) => favorites
+            .iter()
+            .position(|other| *other == tool)
+            .unwrap_or(favorites.len()),
+        None => rects
+            .iter()
+            .rev()
+            .filter(|(tool, _)| *tool != dragged)
+            .find_map(|(tool, _)| favorites.iter().position(|other| other == tool))
+            .map_or(favorites.len(), |at| at + 1),
+    };
+    favorites.insert(at, dragged);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dragged_favorite_moves_where_the_pointer_left_it() {
+        let tools = [
+            DrawingToolType::TrendLine,
+            DrawingToolType::HorizontalLine,
+            DrawingToolType::VerticalLine,
+        ];
+        let rects: Vec<_> = tools
+            .iter()
+            .enumerate()
+            .map(|(at, tool)| {
+                (
+                    *tool,
+                    Rect::from_min_size(egui::pos2(20.0 * at as f32, 0.0), Vec2::splat(20.0)),
+                )
+            })
+            .collect();
+        let strip = Rect::from_min_size(Pos2::ZERO, Vec2::new(60.0, 20.0));
+
+        let mut favorites = tools.to_vec();
+        // Right of the middle tool's centre: the dragged tool lands before the last one.
+        reorder_favorites(&mut favorites, &rects, tools[0], 35.0);
+        assert_eq!(favorites, [tools[1], tools[0], tools[2]]);
+        // Left of every other centre: it lands first.
+        reorder_favorites(&mut favorites, &rects, tools[2], 0.0);
+        assert_eq!(favorites, [tools[1], tools[2], tools[0]]);
+        assert_eq!(drop_edge(&rects, tools[2], 0.0, strip), 0.0);
     }
 }

@@ -210,12 +210,19 @@ impl Terminal {
                 let toolbar = &mut self.drawings.toolbar.state;
                 toolbar.favorites = settings.drawing_favorites.clone();
                 toolbar.cursor_favorites = settings.cursor_favorites.clone();
+                toolbar.floating_visible = !settings.drawing_favorites_hidden;
+                toolbar.floating_pos = settings
+                    .drawing_favorites_pos
+                    .map(|(x, y)| egui::pos2(x, y));
                 toolbar.magnet_hint_dismissed |= settings.magnet_hint_dismissed;
             }
             Direction::Save => {
                 let toolbar = &self.drawings.toolbar.state;
                 settings.drawing_favorites = toolbar.favorites.clone();
                 settings.cursor_favorites = toolbar.cursor_favorites.clone();
+                settings.drawing_favorites_hidden = !toolbar.floating_visible;
+                settings.drawing_favorites_pos =
+                    toolbar.floating_pos.map(|pos| (pos.x, pos.y));
                 settings.magnet_hint_dismissed = toolbar.magnet_hint_dismissed;
                 settings.drawing_defaults = self
                     .chart()
@@ -1685,21 +1692,23 @@ mod tests {
         first.drawings.toolbar.state.favorites =
             vec![DrawingToolType::TrendLine, DrawingToolType::HorizontalLine];
         first.drawings.toolbar.state.cursor_favorites = vec![CursorType::Dot];
+        // The strip is hidden so the frame does not re-place it before the save.
+        first.drawings.toolbar.state.floating_visible = false;
+        first.drawings.toolbar.state.floating_pos = Some(egui::pos2(120.0, 40.0));
         assert!(!first.flush_storage(), "the tab is written next");
         frame(&mut first, SIZE, vec![]);
         assert!(first.flush_storage());
         drop(first);
 
         let restored = start();
+        let toolbar = &restored.drawings.toolbar.state;
         assert_eq!(
-            restored.drawings.toolbar.state.favorites,
+            toolbar.favorites,
             [DrawingToolType::TrendLine, DrawingToolType::HorizontalLine]
         );
-        assert_eq!(
-            restored.drawings.toolbar.state.cursor_favorites,
-            [CursorType::Dot]
-        );
-        assert!(restored.drawings.toolbar.state.floating_visible);
+        assert_eq!(toolbar.cursor_favorites, [CursorType::Dot]);
+        assert!(!toolbar.floating_visible);
+        assert_eq!(toolbar.floating_pos, Some(egui::pos2(120.0, 40.0)));
     }
 
     #[test]

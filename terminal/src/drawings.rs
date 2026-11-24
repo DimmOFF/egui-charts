@@ -207,10 +207,16 @@ impl Terminal {
                 for chart in &mut self.charts {
                     chart.drawings_mut().tool_defaults = defaults.iter().cloned().collect();
                 }
-                self.drawings.toolbar.state.magnet_hint_dismissed |= settings.magnet_hint_dismissed;
+                let toolbar = &mut self.drawings.toolbar.state;
+                toolbar.favorites = settings.drawing_favorites.clone();
+                toolbar.cursor_favorites = settings.cursor_favorites.clone();
+                toolbar.magnet_hint_dismissed |= settings.magnet_hint_dismissed;
             }
             Direction::Save => {
-                settings.magnet_hint_dismissed = self.drawings.toolbar.state.magnet_hint_dismissed;
+                let toolbar = &self.drawings.toolbar.state;
+                settings.drawing_favorites = toolbar.favorites.clone();
+                settings.cursor_favorites = toolbar.cursor_favorites.clone();
+                settings.magnet_hint_dismissed = toolbar.magnet_hint_dismissed;
                 settings.drawing_defaults = self
                     .chart()
                     .drawings()
@@ -1659,6 +1665,41 @@ mod tests {
         assert_eq!(count(&terminal), before + 1);
         assert!(terminal.run(paste("egui-charts-study\n{}")).is_none());
         assert_eq!(count(&terminal), before + 1);
+    }
+
+    /// Starred tools and cursors are global settings, not layout state, and come back on the
+    /// next start with the floating strip.
+    #[test]
+    fn favorite_drawing_tools_survive_a_restart() {
+        use super::super::test_support::MemoryStorage;
+
+        let storage = Arc::new(MemoryStorage::default());
+        let start = || {
+            let mut terminal = Terminal::new(Arc::new(TestFeed))
+                .with_symbol("AAPL")
+                .with_storage(storage.clone());
+            frame(&mut terminal, SIZE, vec![]);
+            terminal
+        };
+        let mut first = start();
+        first.drawings.toolbar.state.favorites =
+            vec![DrawingToolType::TrendLine, DrawingToolType::HorizontalLine];
+        first.drawings.toolbar.state.cursor_favorites = vec![CursorType::Dot];
+        assert!(!first.flush_storage(), "the tab is written next");
+        frame(&mut first, SIZE, vec![]);
+        assert!(first.flush_storage());
+        drop(first);
+
+        let restored = start();
+        assert_eq!(
+            restored.drawings.toolbar.state.favorites,
+            [DrawingToolType::TrendLine, DrawingToolType::HorizontalLine]
+        );
+        assert_eq!(
+            restored.drawings.toolbar.state.cursor_favorites,
+            [CursorType::Dot]
+        );
+        assert!(restored.drawings.toolbar.state.floating_visible);
     }
 
     #[test]

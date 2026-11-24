@@ -966,13 +966,16 @@ mod tests {
     fn a_script_band_is_a_style_row_that_turns_off() {
         use egui_charts::studies::{ConfiguredStudy, Indicator};
 
-        let mut study = PineStudy::new(
+        let study = PineStudy::new(
             "indicator(\"V\", overlay=true)\nshow = input(true, \"Show\")\n[v, u, l] = ta.vwap(hlc3, bar_index == 0, 1)\nshown = show ? display.all : display.none\nupper = plot(u)\nlower = plot(l, display = shown)\nplot(v)\nfill(upper, lower, display = shown)\n",
         )
         .unwrap();
-        study.calculate(&bars(&[1.0, 2.0, 3.0]));
+        // A script is wrapped before it runs, so its style list must grow with the plots it
+        // declares afterwards.
         let mut study = ConfiguredStudy::new(Box::new(study));
+        study.calculate(&bars(&[1.0, 2.0, 3.0]));
         let settings = study.settings();
+        assert_eq!(settings.plots.len(), 3);
         assert_eq!(settings.fills.len(), 1);
         assert!(!study.fills().is_empty());
         let mut off = settings;

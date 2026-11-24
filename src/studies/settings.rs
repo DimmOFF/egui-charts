@@ -241,9 +241,19 @@ fn match_declared_styles(study: &dyn Indicator, settings: &mut StudySettings) {
         settings.fill_between_levels = fill;
         settings.level_fill_color = color;
     }
-    settings
-        .plot_variants
-        .resize_with(study.line_count(), Vec::new);
+    // A script declares its plots only once it has run, so they arrive after the settings
+    // were built; give each the style the study asks for, as `Indicator::settings` does.
+    let plots = study.line_count();
+    if settings.plots.len() < plots {
+        let had = settings.plots.len();
+        settings
+            .plots
+            .extend((had..plots).map(|line| study.plot_style(line)));
+        settings
+            .untagged_plots
+            .extend((had..plots).filter(|&line| !study.plot_tagged(line)));
+    }
+    settings.plot_variants.resize_with(plots, Vec::new);
     for (line, variants) in settings.plot_variants.iter_mut().enumerate() {
         let declared = study.plot_variants(line);
         if variants.len() != declared.len() {

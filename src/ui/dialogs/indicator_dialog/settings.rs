@@ -809,16 +809,8 @@ impl IndicatorSettingsDialog {
                                         );
                                         ui.color_edit_button_srgba(&mut fill.color)
                                             .accessible_name(l10n::text(ui.ctx(), "Band colour"));
-                                        let mut separate = fill.inverted_color.is_some();
-                                        if checkbox(
-                                            ui,
-                                            &mut separate,
-                                            l10n::text(ui.ctx(), "Alternate below"),
-                                        )
-                                        .changed()
-                                        {
-                                            fill.inverted_color = separate.then_some(fill.color);
-                                        }
+                                        // A two-colour fill, as Ichimoku's cloud declares, shows
+                                        // its second swatch, but nothing invents one.
                                         if let Some(color) = &mut fill.inverted_color {
                                             ui.color_edit_button_srgba(color).accessible_name(
                                                 l10n::text(ui.ctx(), "Band colour below"),

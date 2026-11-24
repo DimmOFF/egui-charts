@@ -3375,6 +3375,17 @@ impl<'a> Evaluator<'a> {
             .unwrap_or_else(|| {
                 Color32::from_rgba_unmultiplied(fallback.r(), fallback.g(), fallback.b(), 40)
             });
+        // `display = display.none`, as a band switch asks, keeps the fill off the chart.
+        let shown = !matches!(
+            positional(args, "display", 7)
+                .map(|arg| self.eval(&arg.value))
+                .and_then(|value| value.text().map(str::to_owned))
+                .as_deref(),
+            Some("none" | "data_window" | "status_line")
+        );
+        if !shown {
+            return Value::Na;
+        }
         self.fills.push(FillSlot {
             first,
             second,
@@ -4852,6 +4863,27 @@ mod tests {
         let values = &output.plots[0].values;
         assert!(values[0].is_nan());
         assert!((values[3] - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_anchored_vwap_answers_its_bands_and_a_hidden_fill_stays_off() {
+        let source = "indicator(\"V\", overlay=true)\nshow = input(false, \"Show\")\n[v, u, l] = ta.vwap(hlc3, bar_index == 0, 1)\nshown = show ? display.all : display.none\nupper = plot(u)\nlower = plot(l, display = shown)\nplot(v)\nfill(upper, lower, display = shown)\n";
+        let mut script = crate::Script::parse(source).unwrap();
+        let bars = bars(&[1.0, 2.0, 3.0]);
+        let output = script.run(&bars, &Context::default(), &[]);
+        // The call answers the price, its upper band and its lower band.
+        assert!((output.plots[2].values[2] - 2.0).abs() < 1e-9);
+        let deviation = (2.0_f64 / 3.0).sqrt();
+        assert!((output.plots[0].values[2] - (2.0 + deviation)).abs() < 1e-9);
+        assert!((output.plots[1].values[2] - (2.0 - deviation)).abs() < 1e-9);
+        // The switch hides the lower band and the fill between the bands.
+        assert!(output.plots[0].visible);
+        assert!(!output.plots[1].visible);
+        assert!(output.fills.is_empty());
+        script.set_input(script.inputs()[0].id, Value::Bool(true));
+        let output = script.run(&bars, &Context::default(), &[]);
+        assert!(output.plots[1].visible);
+        assert_eq!(output.fills.len(), 1);
     }
 
     #[test]

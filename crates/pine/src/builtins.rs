@@ -40,6 +40,8 @@ pub struct TaState {
     total: f64,
     /// The running volume of `vwap` and the source sum of `vwma`.
     total_other: f64,
+    /// The volume-weighted square sum `ta.vwap` reads its bands' deviation from.
+    total_squares: f64,
     /// The smoothers of the calls that run several series at once: `ta.kc`'s range,
     /// `ta.dmi`'s movements and range and its DX, and `ta.supertrend`'s ATR.
     basis: Smoothing,
@@ -261,7 +263,8 @@ pub fn ta_parameters(name: &str) -> Option<&'static [&'static str]> {
         | "rising" | "falling" | "mom" | "roc" | "median" | "variance" | "dev" | "highestbars"
         | "lowestbars" | "vwma" | "cci" | "cmo" | "range" | "cog" | "hma" | "mode"
         | "percentrank" | "max" | "min" => &["source", "length"],
-        "swma" | "vwap" | "cum" => &["source"],
+        "swma" | "cum" => &["source"],
+        "vwap" => &["source", "anchor", "stdev_mult"],
         "tr" => &["handle_na"],
         "atr" | "wpr" | "mfi" | "cmf" => &["length"],
         "ao" | "accdist" | "iii" | "nvi" | "pvi" | "pvt" | "wad" => &[],
@@ -691,12 +694,29 @@ fn ta_known(name: &str, state: &mut TaState, args: &[Value], bar: &Bar) -> Optio
         }
         "vwap" => {
             let src = args.first().and_then(number)?;
+            // The three-argument form starts a new period where `anchor` is true.
+            if args.get(1).and_then(Value::flag) == Some(true) {
+                state.total = 0.0;
+                state.total_other = 0.0;
+                state.total_squares = 0.0;
+            }
             state.total += src * bar.volume;
+            state.total_squares += src * src * bar.volume;
             state.total_other += bar.volume;
             if state.total_other == 0.0 {
                 return na();
             }
-            num(state.total / state.total_other)
+            let vwap = state.total / state.total_other;
+            match args.get(2).and_then(number) {
+                // `[vwap, upper, lower]`, the bands `stdev_mult` deviations away.
+                Some(multiplier) => {
+                    let variance =
+                        (state.total_squares / state.total_other - vwap * vwap).max(0.0);
+                    let deviation = variance.sqrt() * multiplier;
+                    pair(vwap, vwap + deviation, vwap - deviation)
+                }
+                None => num(vwap),
+            }
         }
         "obv" => {
             let src = args.first().and_then(number)?;

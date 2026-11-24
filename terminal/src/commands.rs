@@ -57,6 +57,7 @@ fn quick_search_commands(factory: &IndicatorFactory) -> Vec<Command> {
         ("reset", "Reset chart view", "Actions"),
         ("date", "Go to date", "Actions"),
         ("replay", "Toggle replay", "Actions"),
+        ("tester", "Strategy tester", "Actions"),
         ("help", "Keyboard shortcuts", "Actions"),
         ("log", "Toggle logarithmic scale", "Settings"),
         ("invert", "Invert price scale", "Settings"),
@@ -391,6 +392,10 @@ impl Terminal {
             "indicators" => Action::TopToolbar(TopToolbarAction::OpenIndicators),
             "settings" => Action::TopToolbar(TopToolbarAction::OpenSettings),
             "replay" => Action::TopToolbar(TopToolbarAction::ToggleReplay),
+            "tester" => {
+                self.open_strategy_tester();
+                return;
+            }
             "help" => Action::WidgetBar(WidgetBarAction::Clicked(RightBarIcon::Help)),
             "date" => Action::BottomBar(TimeframeToolbarAction::OpenDatePicker),
             "reset" => Action::ChartMenu(ChartContextAction::Chart(ContextMenuAction::ResetChart)),

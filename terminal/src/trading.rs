@@ -6,12 +6,17 @@ use super::layout::{Region, panel_frame};
 use super::{Action, ExportContents, Terminal};
 use egui::{Role, Sense, WidgetInfo, pos2, vec2};
 use egui_charts::localization as l10n;
-use egui_charts::model::{OrderRequest, OrderSide, OrderType, Quote, StrategyReport, Timeframe};
+use egui_charts::model::{
+    OrderRequest, OrderSide, OrderType, Quote, StrategyReport, Timeframe,
+};
 use egui_charts::services::{Events, SignalEvent, Signals, UserSettings};
 use egui_charts::ui::Control;
 use egui_charts::ui::context_menu::{ChartContextAction, ContextMenuAction};
 use egui_charts::ui::drawing_toolbar::DrawingToolbarAction;
-use egui_charts::ui::strategy_report::{StrategyReportAction, StrategyReportPanel};
+use egui_charts::ui::strategy_report::{
+    StrategyHistoryRequest, StrategyReportAction, StrategyReportPanel, StrategyTester,
+    StrategyTesterAction,
+};
 use egui_charts::ui::top_toolbar::TopToolbarAction;
 use egui_charts::ui::trading::{AccountPanelAction, BrokerPicker, BrokerPickerAction, Trading};
 use egui_charts::widget::{QuoteSide, SeriesId};
@@ -40,6 +45,7 @@ enum Dock {
 enum Tab {
     #[default]
     Account,
+    Tester,
     Report,
 }
 
@@ -47,6 +53,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Self::Account => "Account Manager",
+            Self::Tester => "Strategy Tester",
             Self::Report => "Strategy Report",
         }
     }
@@ -69,6 +76,8 @@ pub(super) struct State {
     dock: Dock,
     tab: Tab,
     report: StrategyReportPanel,
+    /// The backtest form and its report, run on the chart's completed bars.
+    tester: StrategyTester,
     /// The trade of the report selected in its list, by index into the report's trades.
     trade: Option<usize>,
     /// The entries and exits of the mounted report, drawn as signals.
@@ -82,6 +91,24 @@ impl Terminal {
     /// Charts retain its last 10,000 fill markers in the report's original trade order.
     pub fn set_strategy_report(&mut self, report: Option<StrategyReport>) {
         self.trading.strategy_report = Some(report);
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Opens the strategy tester in the bottom dock, on the active chart's loaded bars and with
+    /// the instrument's price increment.
+    pub fn open_strategy_tester(&mut self) {
+        if let Some(instrument) = self.chart().instrument() {
+            let mut settings = self.trading.tester.settings().clone();
+            if let Some(tick) = instrument.tick_size {
+                settings.price_increment = tick;
+            }
+            settings.currency = instrument.currency.clone();
+            // Settings the tester rejects stay as they were; the form shows the reason.
+            let _ = self.trading.tester.set_settings(settings);
+        }
+        (self.trading.dock, self.trading.tab) = (Dock::Normal, Tab::Tester);
         if let Some(ctx) = &self.ctx {
             ctx.request_repaint();
         }
@@ -335,6 +362,8 @@ impl Terminal {
         if self.trading_enabled() && self.trading.account.has_broker() {
             tabs.push(Tab::Account);
         }
+        // The tester shows on the chart's data alone, so it is always offered.
+        tabs.push(Tab::Tester);
         if self.trading.report.report().is_some() {
             tabs.push(Tab::Report);
         }
@@ -360,11 +389,21 @@ impl Terminal {
         let height = (STRIP + body + 5.0).min((available - 136.0).max(STRIP + 5.0));
         let theme = self.theme.clone();
         let symbol = self.chart().symbol().to_owned();
+        let timeframe = self.chart().timeframe().unwrap_or_default();
+        let bars = self.charts[self.active].bars(SeriesId::MAIN);
+        // The newest bar may still be forming; the tester takes completed bars only.
+        let completed = if self.replay_active {
+            bars.len()
+        } else {
+            bars.len().saturating_sub(1)
+        };
+        let bars = &bars[..completed];
         let (dock, tab) = (self.trading.dock, self.trading.tab);
         let trading = &mut self.trading;
         let mut click = StripClick::default();
         let mut account = None;
         let mut report = StrategyReportAction::None;
+        let mut tester_actions = Vec::new();
         let mut clear = false;
         egui::Panel::bottom("egui_charts_terminal_dock")
             .exact_size(height)
@@ -388,6 +427,9 @@ impl Terminal {
                 }
                 match tab {
                     Tab::Account => account = trading.account.show_account_panel(ui, &symbol),
+                    Tab::Tester => {
+                        tester_actions = trading.tester.show(ui, &symbol, timeframe, bars);
+                    }
                     Tab::Report => {
                         clear = ui.button(l10n::text(ui.ctx(), "Clear report")).clicked();
                         report = trading.report.show(ui);
@@ -414,6 +456,57 @@ impl Terminal {
         if report != StrategyReportAction::None {
             self.emit(Action::StrategyReport(report));
         }
+        for action in tester_actions {
+            match action {
+                StrategyTesterAction::RequestHistory(request) => {
+                    self.answer_strategy_history(&request);
+                }
+                StrategyTesterAction::Signals { .. } => self.mark_strategy_report(),
+                StrategyTesterAction::Report(action) => {
+                    if let Some(action) = self.perform_report(action) {
+                        self.emit(action);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Answers the tester's history request from the active chart's completed bars. The chart
+    /// loads its own history, so a run reaches as far back as the user scrolled; finer fill bars
+    /// are not loaded and the request says so.
+    fn answer_strategy_history(&mut self, request: &StrategyHistoryRequest) {
+        let chart = &self.charts[self.active];
+        let failure = if request.symbol != chart.symbol()
+            || Some(request.timeframe) != chart.timeframe()
+        {
+            Some("The chart's symbol or interval changed. Run the backtest again.")
+        } else if request.lower_timeframe.is_some() {
+            Some("No finer fill history is loaded. Turn off the finer fill interval.")
+        } else {
+            None
+        };
+        if let Some(message) = failure {
+            self.trading.tester.history_failed(request, message);
+            return;
+        }
+        let bars = chart.bars(SeriesId::MAIN);
+        let completed = if self.replay_active {
+            bars.len()
+        } else {
+            bars.len().saturating_sub(1)
+        };
+        let bars = bars[..completed].to_vec();
+        if let Err(error) = self.trading.tester.set_history(request, bars, Vec::new()) {
+            self.trading.tester.history_failed(request, error);
+        }
+    }
+
+    /// Shows the tester's completed run as the charts' entry and exit markers.
+    fn mark_strategy_report(&mut self) {
+        let report = self.trading.tester.report().cloned();
+        self.trading.markers = report.map(|report| Arc::new(ReportMarkers { report }));
+        self.trading.marked_slots = 0;
     }
 
     /// The quote buttons, the order and position lines and their confirmation, over the chart.
@@ -1105,5 +1198,26 @@ mod tests {
                 assert!(host_marker(&markers));
             }
         }
+    }
+
+    /// The rail entry opens the tester on the chart's completed bars, and a run marks its trades.
+    #[test]
+    fn the_strategy_tester_opens_and_marks_its_run_on_the_chart() {
+        let mut terminal = Terminal::new(Arc::new(TestFeed)).with_symbol("BTCUSD");
+        settle(&mut terminal);
+        terminal.open_strategy_tester();
+        settle(&mut terminal);
+        let dock = frame(&mut terminal, SIZE, vec![]);
+        assert!(dock.text_at("Strategy Tester").is_some(), "the dock tab");
+        let run = dock.text_at("Run").expect("the tester form");
+        click(&mut terminal, SIZE, run);
+        for _ in 0..60 {
+            frame(&mut terminal, SIZE, vec![]);
+        }
+        assert!(
+            terminal.trading.markers.is_some(),
+            "a finished run marks the chart"
+        );
+        assert!(terminal.trading.tester.report().is_some());
     }
 }

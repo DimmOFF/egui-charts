@@ -42,6 +42,9 @@ const SYMBOL: &str = "R_100";
 /// `u64::MAX`.
 const PINE_WIDGET: u64 = 1;
 
+/// The right-rail entry that opens the strategy tester.
+const TESTER_WIDGET: u64 = 2;
+
 /// How long a closing window waits for the pending writes to land.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -144,6 +147,10 @@ fn main() -> eframe::Result {
                     egui_charts_terminal::Action::WidgetBar(
                         egui_charts::ui::widget_bar::WidgetBarAction::WidgetClicked(PINE_WIDGET),
                     ) => pine.open = !pine.open,
+                    // The tester runs on the chart in front, so it takes the dock below it.
+                    egui_charts_terminal::Action::WidgetBar(
+                        egui_charts::ui::widget_bar::WidgetBarAction::WidgetClicked(TESTER_WIDGET),
+                    ) => terminal.open_strategy_tester(),
                     // The legend's edit button opens the script on the chart in the editor.
                     egui_charts_terminal::Action::EditScript(name) => pine.open_script(name),
                     _ => {}
@@ -245,5 +252,11 @@ fn build_terminal(
         // The code glyph is narrower than the bar's icons; size it so their widths match.
         .with_icon_size(34.0),
     );
+    terminal.widget_bar_mut().widgets.push(WidgetBarWidget::new(
+        TESTER_WIDGET,
+        icons::CHART_LINE_MARKERS,
+        "Strategy Tester",
+        WidgetBarSection::Bottom,
+    ));
     terminal
 }

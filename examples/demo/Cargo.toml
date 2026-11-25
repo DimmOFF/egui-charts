@@ -86,5 +86,13 @@ opt-level = 2
 [profile.dev.package."*"]
 opt-level = 2
 
+# Build scripts and proc macros are not debugged here: their debug info is what fills `target`
+# with hundreds of megabytes of PDB per Cargo variant.
+[profile.dev.build-override]
+debug = 0
+
+[profile.test.build-override]
+debug = 0
+
 [profile.dev.package.egui-charts]
 opt-level = 1

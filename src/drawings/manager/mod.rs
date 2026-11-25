@@ -784,6 +784,15 @@ impl DrawingManager {
         drawing
     }
 
+    /// Keeps the drawing's style as what its tool starts from next time.
+    pub fn remember_current(&mut self, id: usize) {
+        if let Some(drawing) = self.drawings.iter().find(|drawing| drawing.id == id) {
+            let mut current = super::DrawingTemplate::from_drawing(drawing);
+            current.settings.visible = true;
+            self.tool_current.insert(drawing.tool_type, current);
+        }
+    }
+
     /// The z-order that puts a drawing added now on top of the others.
     pub(crate) fn top_z_order(&self) -> i32 {
         self.drawings.iter().map(|d| d.z_order).max().unwrap_or(0)

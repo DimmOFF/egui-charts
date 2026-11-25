@@ -425,8 +425,11 @@ impl<'a> ColorPicker<'a> {
                     .inner_margin(self.config.padding)
                     .show(ui, |ui| {
                         ui.set_width(popup_width - self.config.padding * 2.0);
-                        // The default palette, as many rows as it has.
-                        for row in [&GRAYSCALE, &MAIN_COLORS] {
+                        // The default palette: the greys, the main colours and their shades.
+                        for row in [&GRAYSCALE, &MAIN_COLORS]
+                            .into_iter()
+                            .chain(COLOR_VARIATIONS.iter())
+                        {
                             if let Some(picked) = self.draw_color_row(ui, row) {
                                 color_changed = Some(picked);
                             }
@@ -719,7 +722,8 @@ impl<'a> ColorPicker<'a> {
     }
 
     /// The custom colour window: the colour and its hex, the saturation/value square and the hue
-    /// bar. The colour follows the edits at once; "Add" saves it and closes both windows.
+    /// bar. The colour follows the edits at once; "Add" saves it to the palette, which stays
+    /// open for the pick that applies a colour.
     fn draw_custom_colour(&mut self, ui: &mut Ui, current: [u8; 4]) -> Option<[u8; 4]> {
         let mut picked = None;
         let mut draft = self.draft_hsva(ui);
@@ -759,9 +763,8 @@ impl<'a> ColorPicker<'a> {
             if Button::new("Add").small().show(ui).clicked() {
                 let [r, g, b, _] = draft.to_srgba_unmultiplied();
                 add_saved_color(ui.ctx(), Color32::from_rgb(r, g, b));
-                picked = Some([r, g, b, current[3]]);
+                // The palette shows the new swatch, and its next pick applies a colour.
                 self.state.advanced_open = false;
-                self.state.is_open = false;
             }
         });
         ui.add_space(gap);
@@ -905,10 +908,18 @@ fn hue_color(degrees: f32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// The colours the user saved: one palette for every picker of the session.
-fn saved_colors(ctx: &egui::Context) -> Vec<Color32> {
+/// The colours the user saved: one palette for every picker of the session. Hosts keep them in
+/// their settings and give them back with [`set_saved_colors`] on start.
+pub fn saved_colors(ctx: &egui::Context) -> Vec<Color32> {
     ctx.data(|d| d.get_temp::<Vec<Color32>>(Id::unique("egui_charts_saved_colours")))
         .unwrap_or_default()
+}
+
+/// Replaces the palette every picker shows, such as with the colours read from storage.
+pub fn set_saved_colors(ctx: &egui::Context, colors: &[Color32]) {
+    ctx.data_mut(|d| {
+        d.insert_temp(Id::unique("egui_charts_saved_colours"), colors.to_vec());
+    });
 }
 
 /// Saves `color` at the end of the palette, dropping the oldest beyond its cells.
@@ -920,7 +931,7 @@ fn add_saved_color(ctx: &egui::Context, color: Color32) {
     if saved.len() > limit {
         saved.drain(..saved.len() - limit);
     }
-    ctx.data_mut(|d| d.insert_temp(Id::unique("egui_charts_saved_colours"), saved));
+    set_saved_colors(ctx, &saved);
 }
 
 #[cfg(test)]
@@ -970,11 +981,18 @@ pub(crate) mod tests {
         frame(vec![])
     }
 
-    /// Opens the custom colour window, types `hex` into its field and clicks Add.
+    /// Opens the custom colour window, types `hex` into its field, adds it to the palette and
+    /// picks it from there, which applies the colour and closes the palette.
     pub(crate) fn add_custom_colour(
         frame: &mut impl FnMut(Vec<Event>) -> Vec<Shape>,
         hex: &str,
     ) {
+        // The palette keeps the colour the draft holds, which the hue round trip may round.
+        let added = parse_hex(hex).map(|[r, g, b]| {
+            let [r, g, b, _] = Hsva::from_srgb([r, g, b]).to_srgba_unmultiplied();
+            Color32::from_rgb(r, g, b)
+        });
+        let added = added.expect("a six-digit hex");
         let shapes = open_custom_window(frame);
         frame(click(text_pos(&shapes, "#")));
         frame(vec![Event::Key {
@@ -987,6 +1005,16 @@ pub(crate) mod tests {
         frame(vec![Event::Text(hex.to_owned())]);
         let shapes = frame(vec![]);
         frame(click(text_pos(&shapes, "Add")));
+        // The palette keeps the new colour for the pick that applies it.
+        let shapes = frame(vec![]);
+        let pos = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(rect) if rect.fill == added => Some(rect.rect.center()),
+                _ => None,
+            })
+            .expect("the palette shows the added colour");
+        frame(click(pos));
     }
 
     /// Drags the opacity slider of the open popup through `path`, one frame for each opacity,
@@ -1119,6 +1147,69 @@ pub(crate) mod tests {
         }
     }
 
+    /// "Add" saves the colour and leaves the palette open with it, until a pick applies a colour.
+    #[test]
+    fn add_keeps_the_palette_open_until_a_colour_is_picked() {
+        let ctx = Context::default();
+        // A popup that fades in tints what it paints.
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let current = Color32::from_rgb(12, 34, 56);
+        let added = {
+            let [r, g, b, _] = Hsva::from_srgb([0x12, 0xAB, 0x34]).to_srgba_unmultiplied();
+            Color32::from_rgb(r, g, b)
+        };
+        let mut state = ColorPickerState {
+            sel_color: current,
+            is_open: true,
+            ..Default::default()
+        };
+        let mut frame = |events: Vec<Event>| {
+            let output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ColorPicker::new(&mut state, "picker-add").show(ui);
+                },
+            );
+            let shapes: Vec<_> = output.shapes.iter().map(|s| s.shape.clone()).collect();
+            output.drop_without_applying_deltas();
+            (shapes, state.clone())
+        };
+        frame(vec![]);
+        let (shapes, _) = frame(vec![]);
+        frame(click(text_pos(&shapes, "+")));
+        let (shapes, _) = frame(vec![]);
+        frame(click(text_pos(&shapes, "#")));
+        frame(vec![Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }]);
+        frame(vec![Event::Text("#12AB34".to_owned())]);
+        let (shapes, _) = frame(vec![]);
+        frame(click(text_pos(&shapes, "Add")));
+        let (shapes, state) = frame(vec![]);
+        assert!(
+            state.is_open && !state.advanced_open,
+            "Add closed the palette"
+        );
+        assert_eq!(state.sel_color, current, "Add applied the colour");
+        let swatch = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(rect) if rect.fill == added => Some(rect.rect.center()),
+                _ => None,
+            })
+            .expect("the palette shows the added colour");
+        let (_, state) = frame(click(swatch));
+        assert!(!state.is_open && state.sel_color == added);
+    }
+
     /// A colour added in the custom window joins the palette every picker of the session shows.
     #[test]
     fn a_custom_colour_joins_the_saved_palette_of_every_picker() {
@@ -1190,6 +1281,49 @@ pub(crate) mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The first window shows the whole default palette, the shades included.
+    #[test]
+    fn the_palette_shows_every_default_colour() {
+        let ctx = Context::default();
+        // A popup that fades in tints what it paints.
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let mut state = ColorPickerState {
+            is_open: true,
+            ..Default::default()
+        };
+        let mut frame = || {
+            let output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ColorPicker::new(&mut state, "palette").show(ui);
+                },
+            );
+            let fills: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Rect(r) => Some(r.fill),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            fills
+        };
+        // A popup draws on the frame after it opens.
+        frame();
+        let fills = frame();
+        for colour in GRAYSCALE
+            .iter()
+            .chain(&MAIN_COLORS)
+            .chain(COLOR_VARIATIONS.iter().flatten())
+        {
+            assert!(fills.contains(colour), "{colour:?} is missing");
         }
     }
 }

@@ -125,6 +125,9 @@ pub struct UserSettings {
     /// its `DrawingTemplate`. New drawings use them over [`Self::drawing_defaults`]; a tool
     /// without an entry starts with its defaults.
     pub drawing_current: BTreeMap<String, serde_json::Value>,
+    /// The colours the user added to the colour picker's palette, in the order they were added,
+    /// as unmultiplied sRGBA.
+    pub drawing_colors: Vec<[u8; 4]>,
     /// The watchlists, in order.
     pub watchlists: Vec<Watchlist>,
     /// The market heatmap's universe, size metric and colour metric.
@@ -172,6 +175,7 @@ impl Default for UserSettings {
             chart_type_favorites: Vec::new(),
             drawing_defaults: BTreeMap::new(),
             drawing_current: BTreeMap::new(),
+            drawing_colors: Vec::new(),
             watchlists: Vec::new(),
             market_heatmap: MarketHeatmapSelection::default(),
             replay_session: None,

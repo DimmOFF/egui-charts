@@ -21,6 +21,7 @@ use egui_charts::ui::widget_bar::panels::object_tree::{
     DataWindowInfo, ObjectTreeAction, ObjectTreePanel, SourceItem, show_data_window,
 };
 use egui_charts::ui::widget_bar::{RightBarIcon, WidgetBarAction};
+use egui_charts::ui_kit::color_picker::{saved_colors, set_saved_colors};
 use egui_charts::widget::{ChartEvent, ChartPointer, SeriesId, ShortcutRequest};
 
 /// Object tree id of the main series.
@@ -210,6 +211,12 @@ impl Terminal {
                     manager.tool_defaults = defaults.clone();
                     manager.tool_current = current.clone();
                 }
+                let colors = settings
+                    .drawing_colors
+                    .iter()
+                    .map(|&[r, g, b, a]| egui::Color32::from_rgba_unmultiplied(r, g, b, a))
+                    .collect::<Vec<_>>();
+                set_saved_colors(&self.ctx(), &colors);
                 let toolbar = &mut self.drawings.toolbar.state;
                 toolbar.favorites = settings.drawing_favorites.clone();
                 toolbar.cursor_favorites = settings.cursor_favorites.clone();
@@ -233,6 +240,10 @@ impl Terminal {
                     templates_to_settings(&self.chart().drawings().tool_defaults);
                 settings.drawing_current =
                     templates_to_settings(&self.chart().drawings().tool_current);
+                settings.drawing_colors = saved_colors(&self.ctx())
+                    .into_iter()
+                    .map(|color| color.to_srgba_unmultiplied())
+                    .collect();
             }
         }
     }
@@ -700,6 +711,8 @@ impl Terminal {
                         chart
                             .drawings_mut()
                             .drag_edit_drawing(id, |d| d.color = color.to_srgba_unmultiplied());
+                        // The colour is what the drawing's tool starts from next time.
+                        chart.drawings_mut().remember_current(id);
                         state.colour_drag = true;
                     }
                     None
@@ -1814,5 +1827,34 @@ mod tests {
                 6.0
             );
         }
+    }
+
+    #[test]
+    fn the_saved_colour_palette_survives_a_restart() {
+        use super::super::test_support::MemoryStorage;
+        let storage = Arc::new(MemoryStorage::default());
+        let mut terminal = Terminal::new(Arc::new(TestFeed))
+            .with_symbol("AAPL")
+            .with_storage(storage.clone());
+        for _ in 0..6 {
+            frame(&mut terminal, SIZE, vec![]);
+        }
+        let colours = vec![
+            egui::Color32::from_rgb(12, 34, 56),
+            egui::Color32::from_rgb(229, 112, 126),
+        ];
+        set_saved_colors(&terminal.ctx(), &colours);
+        // The palette is part of the settings, written when the terminal closes.
+        for _ in 0..6 {
+            frame(&mut terminal, SIZE, vec![]);
+        }
+        drop(terminal);
+        let mut restored = Terminal::new(Arc::new(TestFeed))
+            .with_symbol("AAPL")
+            .with_storage(storage);
+        for _ in 0..6 {
+            frame(&mut restored, SIZE, vec![]);
+        }
+        assert_eq!(saved_colors(&restored.ctx()), colours);
     }
 }

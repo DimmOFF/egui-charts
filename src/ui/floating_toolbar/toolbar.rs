@@ -292,6 +292,7 @@ impl FloatingSelectionToolbar {
                     } else {
                         chart.drawings_mut().edit_drawing(id, edit);
                     }
+                    chart.drawings_mut().remember_current(id);
                 });
                 self.colour_drag = down;
             }
@@ -299,11 +300,13 @@ impl FloatingSelectionToolbar {
                 chart
                     .drawings_mut()
                     .edit_drawing(id, |d| d.stroke_width = width);
+                chart.drawings_mut().remember_current(id);
             }),
             FloatingToolbarAction::ChangeStyle(style) => chart.user_action(|chart| {
                 chart
                     .drawings_mut()
                     .edit_drawing(id, |d| d.line_style = style);
+                chart.drawings_mut().remember_current(id);
             }),
             FloatingToolbarAction::OpenSettings => return Some(DrawingContextMenuAction::Edit),
             FloatingToolbarAction::Duplicate => return Some(DrawingContextMenuAction::Clone),
@@ -846,6 +849,51 @@ mod tests {
         let label = &chart.drawings().drawings[0];
         let green = swatch.to_srgba_unmultiplied();
         assert_eq!((label.color, label.border_color), (green, Some(green)));
+    }
+
+    /// A colour picked for a selected drawing is what its tool draws with next, as the drawing
+    /// toolbar's pick is, so the next drawing of the tool keeps the choice.
+    #[test]
+    fn a_colour_picked_for_a_selection_is_its_tools_current_colour() {
+        use crate::drawings::{Drawing, DrawingToolType};
+        use crate::ui_kit::color_picker::{MAIN_COLORS, tests::click};
+        let swatch = MAIN_COLORS[3];
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let mut chart = Chart::new(crate::model::BarData::new());
+        let mut line = Drawing::new(7, DrawingToolType::TrendLine);
+        line.completed = true;
+        line.points = vec![Pos2::new(100.0, 100.0)];
+        chart.drawings_mut().drawings = vec![line];
+        chart.drawings_mut().select(7);
+        let mut toolbar = FloatingSelectionToolbar::new();
+        let mut frame = |toolbar: &mut FloatingSelectionToolbar, events| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    toolbar.show_and_apply(ui, &mut chart);
+                },
+            );
+            let well = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == swatch => Some(r.rect.center()),
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            well
+        };
+        frame(&mut toolbar, vec![]);
+        toolbar.pickers[0].is_open = true;
+        frame(&mut toolbar, vec![]);
+        let pos = frame(&mut toolbar, vec![]).expect("the palette shows the swatch");
+        frame(&mut toolbar, click(pos));
+        let next = chart
+            .drawings()
+            .new_drawing(8, DrawingToolType::TrendLine);
+        assert_eq!(next.color, swatch.to_srgba_unmultiplied());
     }
 
     /// Floating surfaces and group rules follow each preset's popup and separator visuals.

@@ -160,15 +160,15 @@ impl DrawingProps {
             });
             // The settings just applied are what the tool starts from next time; its saved
             // defaults change only when the user saves them, which also drops those settings.
-            if let Some(drawing) = manager.drawings.iter().find(|d| d.id == id.0) {
-                let mut current = DrawingTemplate::from_drawing(drawing);
-                current.settings.visible = true;
-                if self.save_as_default {
+            if self.save_as_default {
+                if let Some(drawing) = manager.drawings.iter().find(|d| d.id == id.0) {
+                    let mut current = DrawingTemplate::from_drawing(drawing);
+                    current.settings.visible = true;
                     manager.tool_defaults.insert(drawing.tool_type, current);
                     manager.tool_current.remove(&drawing.tool_type);
-                } else {
-                    manager.tool_current.insert(drawing.tool_type, current);
                 }
+            } else {
+                manager.remember_current(id.0);
             }
         });
         Ok(())

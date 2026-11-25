@@ -2,16 +2,31 @@
 # sessions and example binaries older than -Days. Hot artifacts stay, so the next build is
 # still incremental.
 #
-#   pwsh scripts/prune-target.ps1 -DryRun
-#   pwsh scripts/prune-target.ps1
+#   powershell -File scripts/prune-target.ps1 -DryRun   # report only
+#   powershell -File scripts/prune-target.ps1           # prune now
+#   powershell -File scripts/prune-target.ps1 -IfDue     # prune only when -EveryDays passed
+#
+# `build-release.cmd` calls it with -IfDue after a successful ship build, so the monthly run
+# costs nothing on the builds in between.
 param(
     [int]$Days = 7,
+    [int]$EveryDays = 30,
+    [switch]$IfDue,
     [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $cutoff = (Get-Date).AddDays(-$Days)
+$stamp = [System.IO.Path]::Combine($repo, 'target', '.prune-target.stamp')
+
+if ($IfDue -and -not $DryRun -and [System.IO.File]::Exists($stamp)) {
+    $since = (Get-Date) - [System.IO.File]::GetLastWriteTime($stamp)
+    if ($since.TotalDays -lt $EveryDays) {
+        "prune-target: next run in {0:N0} days" -f ($EveryDays - $since.TotalDays)
+        return
+    }
+}
 
 function Get-Bytes([System.IO.FileSystemInfo]$item) {
     if ($item -is [System.IO.DirectoryInfo]) {
@@ -82,3 +97,7 @@ foreach ($target in @((Join-Path $repo 'target'), (Join-Path $repo 'examples\dem
 
 $verb = if ($DryRun) { 'would free' } else { 'freed' }
 "{0} {1:N2} GB (older than {2} days)" -f $verb, ($total / 1GB), $Days
+if (-not $DryRun) {
+    [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($stamp)) | Out-Null
+    [System.IO.File]::WriteAllText($stamp, (Get-Date).ToString('o'))
+}

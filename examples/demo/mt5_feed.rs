@@ -61,10 +61,6 @@ fn timeframe_code(timeframe: Timeframe) -> i32 {
     }
 }
 
-fn timeframe_seconds(timeframe: Timeframe) -> i64 {
-    timeframe.duration_ms() / 1000
-}
-
 /// The class a symbol belongs to, as the terminal files it in its own tree.
 fn symbol_type(path: &str) -> SymbolType {
     let root = path.split('\\').next().unwrap_or_default();
@@ -311,6 +307,38 @@ impl Mt5Feed {
         })
     }
 
+    /// One page of history, oldest first: `count` bars before `before` (UTC seconds), or the
+    /// latest `count` bars when there is no `before`.
+    ///
+    /// The pipe dates a request in seconds and answers with the bars ending there, so asking at
+    /// `before` returns the held bar too: it is dropped below. Passing the request in milliseconds
+    /// reads as a future date and the terminal answers with its latest bars, which the chart then
+    /// discards as not older than the ones it holds.
+    fn page(
+        client: &Mt5Client,
+        connection: &Connection,
+        symbol: &str,
+        code: i32,
+        count: i32,
+        before: Option<i64>,
+    ) -> Result<Vec<Bar>, FeedError> {
+        let rows = match before {
+            Some(before) => {
+                let start = before + connection.offset();
+                let rows = client
+                    .copy_rates_from(symbol, code, start, count + 1)
+                    .map_err(|error| FeedError::Network(error.to_string()))?;
+                rows.into_iter()
+                    .filter(|rate| connection.utc_ms(rate.time * 1000) < before * 1000)
+                    .collect()
+            }
+            None => client
+                .copy_rates_from_pos(symbol, code, 0, count)
+                .map_err(|error| FeedError::Network(error.to_string()))?,
+        };
+        Ok(Self::bars(&rows, connection))
+    }
+
     fn bars(rows: &[mt5_rs::Rate], connection: &Connection) -> Vec<Bar> {
         rows.iter()
             .filter_map(|rate| {
@@ -356,32 +384,14 @@ impl Datafeed for Mt5Feed {
             }
         };
         let symbol = request.symbol;
-        let timeframe = request.timeframe;
-        let code = timeframe_code(timeframe);
+        let code = timeframe_code(request.timeframe);
         let count = request.count.clamp(1, HISTORY_COUNT as usize) as i32;
-        let before = request.before.map(|before| before.timestamp_millis());
+        let before = request.before.map(|before| before.timestamp());
         let spawn = std::thread::Builder::new()
             .name(format!("mt5-history-{symbol}"))
             .spawn(move || {
                 let bars = connection.client().and_then(|client| {
-                    let rows = match before {
-                        // `before` is exclusive and in UTC; the terminal's bars are in server time.
-                        Some(before) => {
-                            let span =
-                                timeframe_seconds(timeframe) * count as i64 * 1500 + 86_400_000;
-                            let start = before + connection.offset() * 1000 - span;
-                            let rows = client
-                                .copy_rates_from(&symbol, code, start, count + 50)
-                                .map_err(|error| FeedError::Network(error.to_string()))?;
-                            rows.into_iter()
-                                .filter(|rate| connection.utc_ms(rate.time * 1000) < before)
-                                .collect::<Vec<_>>()
-                        }
-                        None => client
-                            .copy_rates_from_pos(&symbol, code, 0, count)
-                            .map_err(|error| FeedError::Network(error.to_string()))?,
-                    };
-                    Ok(Self::bars(&rows, &connection))
+                    Self::page(&client, &connection, &symbol, code, count, before)
                 });
                 match bars {
                     Ok(bars) => {
@@ -568,7 +578,7 @@ impl Quotes for Mt5Quotes {
 
 #[cfg(test)]
 mod tests {
-    use super::{observed_offset, rounded_offset, tick_anchor, timeframe_code, timeframe_seconds};
+    use super::{Connection, Mt5Feed, observed_offset, rounded_offset, tick_anchor, timeframe_code};
     use egui_charts::model::Timeframe;
     use std::num::NonZeroU64;
 
@@ -588,8 +598,6 @@ mod tests {
         assert_eq!(timeframe_code(Timeframe::Min5), 5);
         assert_eq!(timeframe_code(Timeframe::Hour1), 16385);
         assert_eq!(timeframe_code(Timeframe::Day1), 16408);
-        assert_eq!(timeframe_seconds(custom(180)), 180);
-        assert_eq!(timeframe_seconds(Timeframe::Hour4), 14400);
     }
 
     /// The stream's cursor is server time, so its first value must come from the terminal's own
@@ -613,6 +621,28 @@ mod tests {
         assert_eq!(rounded_offset(-2), 0);
         assert_eq!(rounded_offset(12_600), 12_600);
         assert_eq!(rounded_offset(-18_002), -18_000);
+    }
+
+    /// Live: a scroll-back page ends right before the held bar and holds a full, gap-free run.
+    /// Run with `cargo test --bin TradeVision -- a_history_page_ends_at_the_held_bar --ignored`.
+    #[test]
+    #[ignore]
+    fn a_history_page_ends_at_the_held_bar() {
+        let Some(connection) = Connection::open() else {
+            println!("no MT5 terminal");
+            return;
+        };
+        let client = connection.client().unwrap();
+        let latest = client.copy_rates_from_pos("EURUSD", 1, 0, 5).unwrap();
+        let held = latest.last().unwrap().time - 999 * 60;
+        let bars = Mt5Feed::page(&client, &connection, "EURUSD", 1, 1000, Some(held)).unwrap();
+        assert_eq!(bars.len(), 1000, "a full page of bars before the held one");
+        assert!(bars.last().unwrap().time.timestamp() < held);
+        assert!(
+            bars.windows(2)
+                .all(|pair| (pair[1].time - pair[0].time).num_seconds() == 60),
+            "the page is contiguous"
+        );
     }
 
     /// A live tick re-measures the clock; a stamp days old must not, or a connection opened before

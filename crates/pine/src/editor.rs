@@ -1807,6 +1807,12 @@ impl PineScripts {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("SCRIPT NAME").small().weak());
                 ui.separator();
+                // A thin bar in its own column, so it neither covers the rows nor widens on
+                // hover.
+                let scroll = &mut ui.spacing_mut().scroll;
+                scroll.bar_width = 3.0;
+                scroll.floating_width = 3.0;
+                scroll.floating_allocated_width = 3.0 + scroll.bar_inner_margin;
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {

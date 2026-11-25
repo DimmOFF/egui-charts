@@ -398,6 +398,9 @@ impl IndicatorSettingsDialog {
                 ui.spacing_mut().button_padding = egui::vec2(theme.spacing.lg, theme.spacing.sm);
                 ui.spacing_mut().icon_width = 16.0;
                 ui.spacing_mut().icon_width_inner = 10.0;
+                // A thin bar in its own column, so it neither covers the fields nor widens on
+                // hover.
+                crate::styles::menu_scroll_bar(ui);
                 egui::ScrollArea::vertical()
                     .max_height((ui.available_height() - 72.0).max(0.0))
                     .show(ui, |ui| match self.tab {
@@ -1718,6 +1721,13 @@ mod tests {
             assert_eq!(harness.query_all_by_label("Latest value line").count(), 5);
             // Main, signal, upper and lower. The middle guide keeps its default.
             for index in [0, 1, 2, 3] {
+                // The narrow window scrolls the lower rows out of view; a click needs them shown.
+                harness
+                    .query_all_by_label("Latest value line")
+                    .nth(index)
+                    .unwrap()
+                    .scroll_to_me();
+                harness.run();
                 harness
                     .query_all_by_label("Latest value line")
                     .nth(index)

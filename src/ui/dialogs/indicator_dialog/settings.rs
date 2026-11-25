@@ -117,6 +117,12 @@ fn width_picker(ui: &mut egui::Ui, width: &mut f32) {
     .accessible_name(l10n::text(ui.ctx(), "Line width"));
 }
 
+/// A colour well with the chart's picker, keyed by the well's place in the form.
+fn colour_well(ui: &mut egui::Ui, color: &mut egui::Color32) -> egui::Response {
+    let id = ui.next_auto_id();
+    crate::ui_kit::color_picker::color_well(ui, id, color)
+}
+
 /// A section heading above a group of inputs, as the settings dialog of TradingView draws it.
 fn section_heading(ui: &mut egui::Ui, title: &str, first: bool) {
     let theme = ui.active_theme();
@@ -639,8 +645,7 @@ impl IndicatorSettingsDialog {
                                 ui.push_id(line, |ui| {
                                     ui.horizontal(|ui| {
                                         let shown = checkbox(ui, &mut plot.visible, "");
-                                        ui.color_edit_button_srgba(&mut plot.color)
-                                            .labelled_by(shown.id);
+                                        colour_well(ui, &mut plot.color).labelled_by(shown.id);
                                         let label = ui.add(
                                             egui::Label::new(l10n::text(ui.ctx(), &name))
                                                 .truncate(),
@@ -736,7 +741,7 @@ impl IndicatorSettingsDialog {
                                             ui.push_id(("variant", index), |ui| {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.label(l10n::text(ui.ctx(), &variant.name));
-                                                    ui.color_edit_button_srgba(&mut variant.color);
+                                                    colour_well(ui, &mut variant.color);
                                                     width_picker(ui, &mut variant.width);
                                                 });
                                             });
@@ -757,7 +762,7 @@ impl IndicatorSettingsDialog {
                                 ui.push_id(("level", index), |ui| {
                                     ui.horizontal_wrapped(|ui| {
                                         let shown = checkbox(ui, &mut level.visible, "");
-                                        ui.color_edit_button_srgba(&mut level.color)
+                                        colour_well(ui, &mut level.color)
                                             .accessible_name(l10n::text(ui.ctx(), "Level colour"));
                                         let label = ui.label(l10n::text(ui.ctx(), caption));
                                         shown.labelled_by(label.id);
@@ -786,7 +791,7 @@ impl IndicatorSettingsDialog {
                                         &mut edit.settings.fill_between_levels,
                                         l10n::text(ui.ctx(), "Fill between levels"),
                                     );
-                                    ui.color_edit_button_srgba(&mut edit.settings.level_fill_color)
+                                    colour_well(ui, &mut edit.settings.level_fill_color)
                                         .accessible_name(l10n::text(ui.ctx(), "Fill colour"));
                                 });
                             }
@@ -807,12 +812,12 @@ impl IndicatorSettingsDialog {
                                                 &[("number", (index + 1).to_string())],
                                             ),
                                         );
-                                        ui.color_edit_button_srgba(&mut fill.color)
+                                        colour_well(ui, &mut fill.color)
                                             .accessible_name(l10n::text(ui.ctx(), "Band colour"));
                                         // A two-colour fill, as Ichimoku's cloud declares, shows
                                         // its second swatch, but nothing invents one.
                                         if let Some(color) = &mut fill.inverted_color {
-                                            ui.color_edit_button_srgba(color).accessible_name(
+                                            colour_well(ui, color).accessible_name(
                                                 l10n::text(ui.ctx(), "Band colour below"),
                                             );
                                         }
@@ -845,7 +850,7 @@ impl IndicatorSettingsDialog {
                                     }
                                 }
                                 if let Some(color) = &mut edit.settings.background {
-                                    ui.color_edit_button_srgba(color)
+                                    colour_well(ui, color)
                                         .accessible_name(l10n::text(ui.ctx(), "Pane tint colour"));
                                 }
                             });
@@ -864,7 +869,7 @@ impl IndicatorSettingsDialog {
                                             ),
                                         );
                                         for (end, color) in fill.colors.iter_mut().enumerate() {
-                                            ui.color_edit_button_srgba(color).accessible_name(
+                                            colour_well(ui, color).accessible_name(
                                                 l10n::text(
                                                     ui.ctx(),
                                                     if end == 0 {

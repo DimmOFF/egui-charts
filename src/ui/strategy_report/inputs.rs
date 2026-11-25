@@ -4,6 +4,7 @@ use crate::localization as l10n;
 use crate::model::Timeframe;
 use crate::studies::{InputKind, InputValue, StudyInput, StudySource};
 use crate::theme::ThemeExt;
+use crate::ui_kit::color_picker::color_well;
 
 /// The width of a value field. TradingView keeps them narrow and lets the label take the row, so
 /// a long title shortens instead of pushing the field out.
@@ -106,7 +107,10 @@ pub(crate) fn show_input_control(
                 })
                 .response
         }
-        (InputKind::Color, InputValue::Color(value)) => ui.color_edit_button_srgba(value),
+        (InputKind::Color, InputValue::Color(value)) => {
+            let id = ui.make_persistent_id(&input.id);
+            color_well(ui, id, value)
+        }
         (InputKind::Symbol, InputValue::Symbol(value)) => ui.add(
             egui::TextEdit::singleline(value)
                 .desired_width(FIELD_WIDTH)

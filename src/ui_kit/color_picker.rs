@@ -149,6 +149,24 @@ pub(crate) fn keep_opacity(picked: Color32, current: Color32, custom: bool) -> C
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
+/// A colour well with the picker, bound to `color`. The picker's state lives in the UI data
+/// under `id`, so a form that lays out its own rows gets the same picker as the dialogs.
+pub(crate) fn color_well(ui: &mut Ui, id: Id, color: &mut Color32) -> egui::Response {
+    let mut state = ui
+        .data(|data| data.get_temp::<ColorPickerState>(id))
+        .unwrap_or_else(|| ColorPickerState::new(*color));
+    if !state.is_open {
+        state.sel_color = *color;
+    }
+    let custom = state.custom_mode;
+    let shown = ColorPicker::new(&mut state, id).show(ui);
+    if let Some(picked) = shown.inner {
+        *color = keep_opacity(picked, *color, custom || state.custom_mode);
+    }
+    ui.data_mut(|data| data.insert_temp(id, state));
+    shown.response
+}
+
 // ============================================================================
 // COLOR PICKER CONFIG
 // ============================================================================
@@ -462,6 +480,9 @@ impl<'a> ColorPicker<'a> {
                         .stroke(Stroke::new(DESIGN_TOKENS.stroke.hairline, popup_border))
                         .inner_margin(self.config.padding)
                         .show(ui, |ui| {
+                            // The window's width is its final one from the first frame: the hex
+                            // field fills it, and nothing reads the screen's width.
+                            ui.set_width(SV_WIDTH + self.config.swatch_spacing + HUE_WIDTH);
                             if let Some(picked) = self.draw_custom_colour(ui, current) {
                                 stays_open = true;
                                 color_changed = Some(picked);
@@ -746,21 +767,28 @@ impl<'a> ColorPicker<'a> {
             if text.is_empty() {
                 text = hex([r, g, b, 255]);
             }
-            let width = (ui.available_width() - 56.0 - gap).max(60.0);
-            let edit = ui.add(TextEdit::singleline(&mut text).desired_width(width));
-            if edit.changed() {
-                if let Some([r, g, b]) = parse_hex(&text) {
-                    draft = Hsva {
-                        a: 1.0,
-                        ..Hsva::from_srgb([r, g, b])
-                    };
+            // "Add" sits at the right, so the field fills what the window leaves it.
+            let mut typed = false;
+            let mut add = false;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                add = Button::new("Add").small().show(ui).clicked();
+                let edit = ui.add(
+                    TextEdit::singleline(&mut text).desired_width(ui.available_width()),
+                );
+                typed = edit.changed();
+                if !typed && !edit.has_focus() {
+                    text = hex([r, g, b, 255]);
                 }
-            } else if !edit.has_focus() {
-                text = hex([r, g, b, 255]);
+            });
+            if typed && let Some([r, g, b]) = parse_hex(&text) {
+                draft = Hsva {
+                    a: 1.0,
+                    ..Hsva::from_srgb([r, g, b])
+                };
             }
             ui.data_mut(|d| d.insert_temp(id, text));
 
-            if Button::new("Add").small().show(ui).clicked() {
+            if add {
                 let [r, g, b, _] = draft.to_srgba_unmultiplied();
                 add_saved_color(ui.ctx(), Color32::from_rgb(r, g, b));
                 // The palette shows the new swatch, and its next pick applies a colour.
@@ -770,6 +798,7 @@ impl<'a> ColorPicker<'a> {
         ui.add_space(gap);
         let mut edited = false;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
             edited |= self.draw_sv_square(ui, &mut draft);
             edited |= self.draw_hue_bar(ui, &mut draft);
         });
@@ -1145,6 +1174,50 @@ pub(crate) mod tests {
             let (_, _, state) = frame(click(well.center()));
             assert!(state.is_open && !state.advanced_open);
         }
+    }
+
+    /// The custom colour window opens at its final width: the hex field does not stretch it for
+    /// a frame and let it shrink afterwards.
+    #[test]
+    fn the_custom_colour_window_opens_at_its_final_width() {
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let mut state = ColorPickerState {
+            sel_color: Color32::from_rgb(12, 34, 56),
+            is_open: true,
+            ..Default::default()
+        };
+        let mut frame = |events: Vec<Event>| {
+            let output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ColorPicker::new(&mut state, "picker-width").show(ui);
+                },
+            );
+            let shapes: Vec<_> = output.shapes.iter().map(|s| s.shape.clone()).collect();
+            output.drop_without_applying_deltas();
+            shapes
+        };
+        frame(vec![]);
+        let shapes = frame(vec![]);
+        frame(click(text_pos(&shapes, "+")));
+        let widths: Vec<f32> = (0..3)
+            .map(|_| {
+                let shapes = frame(vec![]);
+                shapes
+                    .iter()
+                    .map(|shape| shape.visual_bounding_rect().right())
+                    .fold(f32::MIN, f32::max)
+            })
+            .collect();
+        assert!(
+            widths.iter().all(|width| *width == widths[0]),
+            "the custom window changed width: {widths:?}"
+        );
     }
 
     /// "Add" saves the colour and leaves the palette open with it, until a pick applies a colour.

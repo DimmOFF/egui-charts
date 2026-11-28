@@ -2516,13 +2516,13 @@ impl<'a> Evaluator<'a> {
         };
         // Without lookahead only a closed bar counts; with it the bar containing the chart
         // time is taken whole as soon as it opens.
-        // On history TradingView reads the pair's bar at the chart bar's own time, so a
-        // same-timeframe request is not one bar behind; only the live bar waits for the pair.
+        // TradingView reads a same-timeframe pair on the chart bar's own bar, the live one
+        // included: its high and low are simply known so far, like the chart's own.
         let seen = if lookahead {
             source
                 .bars
                 .partition_point(|bar| bar.time.timestamp_millis() <= now)
-        } else if timeframe == self.context.timeframe && self.bar + 1 < self.bars.len() {
+        } else if timeframe == self.context.timeframe {
             closed_bars(&source.bars, timeframe, now + timeframe.duration_ms())
         } else {
             closed_bars(&source.bars, timeframe, now)
@@ -4667,9 +4667,8 @@ mod tests {
         };
         let output = Evaluator::new(&program, &chart, &context, &HashMap::new(), &[source]).run();
         assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
-        // History aligns bar for bar, as TradingView does; only the live last bar holds the
-        // pair's previous closed bar.
-        assert_eq!(output.plots[0].values, [100.0, 200.0, 300.0, 400.0, 500.0, 500.0]);
+        // The pair is read bar for bar, the live last bar included, as TradingView does.
+        assert_eq!(output.plots[0].values, [100.0, 200.0, 300.0, 400.0, 500.0, 600.0]);
     }
 
     #[test]

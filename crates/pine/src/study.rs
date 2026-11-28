@@ -819,9 +819,11 @@ fn study_input(decl: &InputDecl) -> StudyInput {
             InputValue::Timeframe(default.text().and_then(pine_timeframe)),
             InputKind::Timeframe,
         ),
-        (crate::ast::InputKind::Symbol, _) => {
-            (InputValue::Symbol(String::new()), InputKind::Symbol)
-        }
+        // A symbol input keeps the id its script declares, as TradingView hands it back.
+        (crate::ast::InputKind::Symbol, default) => (
+            InputValue::Symbol(default.text().unwrap_or_default().to_owned()),
+            InputKind::Symbol,
+        ),
         // A source input is the price field its default names, fed by the chart's bars.
         (crate::ast::InputKind::Source, default) => (
             InputValue::Source(StudySource::Price(
@@ -1122,6 +1124,21 @@ mod tests {
         assert_eq!(named("60"), InputValue::Timeframe(Some(Timeframe::Hour1)));
         assert_eq!(named("D"), InputValue::Timeframe(Some(Timeframe::Day1)));
         assert_eq!(named(""), InputValue::Timeframe(None));
+    }
+
+    /// A symbol input shows and reads the id its script declares.
+    #[test]
+    fn a_symbol_input_keeps_its_default() {
+        let mut study = PineStudy::new(
+            "indicator(\"T\")\nsym = input.symbol(\"MT5:SPX500\", \"Symbol\")\nplot(str.length(sym))\n",
+        )
+        .unwrap();
+        assert_eq!(
+            study.inputs()[0].value,
+            InputValue::Symbol("MT5:SPX500".into())
+        );
+        study.calculate(&bars(&[1.0]));
+        assert_eq!(study.values().line(0), &[10.0]);
     }
 
     /// A session input is edited as two times and still holds the text the script reads.

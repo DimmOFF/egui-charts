@@ -61,6 +61,12 @@ fn timeframe_code(timeframe: Timeframe) -> i32 {
     }
 }
 
+/// The ticker of a Pine symbol id: chart ids carry their venue, as `MT5:SPX500`, and the
+/// terminal knows the ticker alone.
+fn ticker(symbol: &str) -> &str {
+    symbol.rsplit_once(':').map_or(symbol, |(_, ticker)| ticker)
+}
+
 /// The class a symbol belongs to, as the terminal files it in its own tree.
 fn symbol_type(path: &str) -> SymbolType {
     let root = path.split('\\').next().unwrap_or_default();
@@ -307,6 +313,17 @@ impl Mt5Feed {
         })
     }
 
+    /// The name the terminal knows `symbol` by: the id as it is when the catalogue holds it,
+    /// its ticker otherwise. A Pine script asks for `MT5:SPX500`, and the terminal knows `SPX500`.
+    fn terminal_symbol(&self, symbol: &str) -> String {
+        // The catalogue is read without reaching for a terminal, since `resolve` runs in a frame.
+        if self.mt5.symbols().contains(symbol) {
+            symbol.to_owned()
+        } else {
+            ticker(symbol).to_owned()
+        }
+    }
+
     /// One page of history, oldest first: `count` bars before `before` (UTC seconds), or the
     /// latest `count` bars when there is no `before`.
     ///
@@ -366,8 +383,9 @@ impl Datafeed for Mt5Feed {
     }
 
     fn resolve(&self, symbol: &str, reply: Reply<Instrument>) {
-        let instrument = self.mt5.symbols().get(symbol).unwrap_or_else(|| {
-            Instrument::new(symbol)
+        let name = self.terminal_symbol(symbol);
+        let instrument = self.mt5.symbols().get(&name).unwrap_or_else(|| {
+            Instrument::new(&name)
                 .with_exchange("MT5")
                 .with_symbol_type(SymbolType::Forex)
         });
@@ -383,7 +401,7 @@ impl Datafeed for Mt5Feed {
                 return;
             }
         };
-        let symbol = request.symbol;
+        let symbol = self.terminal_symbol(&request.symbol);
         let code = timeframe_code(request.timeframe);
         let count = request.count.clamp(1, HISTORY_COUNT as usize) as i32;
         let before = request.before.map(|before| before.timestamp());
@@ -412,7 +430,7 @@ impl Datafeed for Mt5Feed {
 
     fn subscribe(&self, subscription: Subscription) {
         let mt5 = Arc::clone(&self.mt5);
-        let symbol = subscription.symbol;
+        let symbol = self.terminal_symbol(&subscription.symbol);
         let sink = subscription.sink;
         let spawn = std::thread::Builder::new()
             .name(format!("mt5-stream-{symbol}"))
@@ -578,12 +596,22 @@ impl Quotes for Mt5Quotes {
 
 #[cfg(test)]
 mod tests {
-    use super::{Connection, Mt5Feed, observed_offset, rounded_offset, tick_anchor, timeframe_code};
+    use super::{
+        Connection, Mt5Feed, observed_offset, rounded_offset, tick_anchor, ticker, timeframe_code,
+    };
     use egui_charts::model::Timeframe;
     use std::num::NonZeroU64;
 
     fn custom(seconds: u64) -> Timeframe {
         Timeframe::Custom(NonZeroU64::new(seconds).unwrap())
+    }
+
+    /// A study asks for the chart's ids, which carry the venue; the terminal knows the ticker.
+    #[test]
+    fn a_pine_symbol_id_resolves_to_the_terminal_ticker() {
+        assert_eq!(ticker("MT5:SPX500"), "SPX500");
+        assert_eq!(ticker("CME_MINI:ES1!"), "ES1!");
+        assert_eq!(ticker("NDX100"), "NDX100");
     }
 
     /// The 3m preset has to be requested as 3m candles: one-minute candles leave the chart's

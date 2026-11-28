@@ -5790,6 +5790,34 @@ alertcondition(bull, "Bull", "Bull signal")
     }
 
     #[test]
+    fn a_session_window_is_read_in_its_timezone() {
+        // 2024-01-10 is a Wednesday in EST (UTC-5): 02:00-05:00 in New York is 07:00-10:00 UTC.
+        let start = Utc.with_ymd_and_hms(2024, 1, 10, 0, 0, 0).unwrap();
+        let bars: Vec<Bar> = (0..288)
+            .map(|i| {
+                Bar::new(
+                    start + chrono::TimeDelta::minutes(5 * i),
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                )
+            })
+            .collect();
+        let output = run_bars(
+            "indicator(\"T\")\ninS = not na(time(timeframe.period, \"0200-0500\", \"America/New_York\"))\nplot(inS ? 1 : 0)\n",
+            bars,
+        );
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let values = &output.plots[0].values;
+        assert_eq!(values[83], 0.0, "06:55 UTC is before the London window");
+        assert_eq!(values[84], 1.0, "07:00 UTC opens it");
+        assert_eq!(values[119], 1.0, "09:55 UTC is inside it");
+        assert_eq!(values[120], 0.0, "10:00 UTC closes it");
+    }
+
+    #[test]
     fn drawings_keep_their_coordinates_text_and_time() {
         let output = run(
             "indicator(\"T\", overlay=true)\nif barstate.islast\n    ln = line.new(0, low, bar_index, high, color=color.red, width=2, style=line.style_dashed)\n    line.set_xy2(ln, bar_index + 2, high + 1)\n    lb = label.new(bar_index, high, \"hi\", textcolor=color.green, size=size.large)\n    lb.set_text(\"bye\")\n    bx = box.new(0, high, bar_index, low, bgcolor=color.blue)\n    box.delete(bx)\n    tl = line.new(time, low, time, high, xloc=xloc.bar_time)\nplot(close)\n",

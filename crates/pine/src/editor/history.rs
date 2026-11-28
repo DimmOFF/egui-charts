@@ -35,18 +35,24 @@ pub(super) struct HistoryWindow {
     left: Vec<String>,
     right: Vec<String>,
     rows: Vec<diff::Row>,
-    /// The runs of changed rows, as fractions of the whole diff, for the scrollbar marks.
+    /// The runs of changed rows, for the scrollbar marks.
     marks: Vec<Mark>,
-    /// A scroll offset to apply on the next frame, set by a click on a mark.
-    jump: Option<f32>,
+    /// The row to scroll to, from a click or a step; centred on the next frame.
+    jump: Option<usize>,
+    /// The mark the user jumped to last, so a step continues from it.
+    cursor: Option<usize>,
+    /// A step asked for by the toolbar or the arrow keys: `true` goes down.
+    step: Option<bool>,
     /// Where the window was left; `None` until it is first shown, which centres it.
     pos: Option<egui::Pos2>,
+    /// The window's last rect, so the arrow keys only work while the pointer is over it.
+    rect: Option<egui::Rect>,
 }
 
 /// A run of changed rows, for the marks on the diff's scrollbar.
 struct Mark {
-    from: f32,
-    to: f32,
+    from: usize,
+    to: usize,
     removed: bool,
     added: bool,
 }
@@ -62,7 +68,10 @@ impl HistoryWindow {
             rows: Vec::new(),
             marks: Vec::new(),
             jump: None,
+            cursor: None,
+            step: None,
             pos: None,
+            rect: None,
         }
     }
 
@@ -73,6 +82,8 @@ impl HistoryWindow {
         self.rows.clear();
         self.marks.clear();
         self.jump = None;
+        self.cursor = None;
+        self.step = None;
         let Some(current) = self.versions.get(self.selected) else {
             return;
         };
@@ -124,6 +135,18 @@ impl PineScripts {
         let Some(mut window) = self.history.take() else {
             return false;
         };
+        // The arrows step between the changes while the pointer is over the window and no text
+        // field has the keyboard, so typing in the editor is never hijacked.
+        let over = window.rect.is_some_and(|rect| {
+            ctx.input(|input| input.pointer.hover_pos().is_some_and(|pos| rect.contains(pos)))
+        });
+        if over && !ctx.egui_wants_keyboard_input() {
+            if ctx.input(|input| input.key_pressed(egui::Key::ArrowRight)) {
+                window.step = Some(true);
+            } else if ctx.input(|input| input.key_pressed(egui::Key::ArrowLeft)) {
+                window.step = Some(false);
+            }
+        }
         let mut keep = !ctx.input(|input| input.key_pressed(egui::Key::Escape));
         let mut pick = None;
         let mut restore = false;
@@ -168,6 +191,22 @@ impl PineScripts {
                             .clicked()
                         {
                             keep = false;
+                        }
+                        if IconButton::new(&icons::CHEVRON_RIGHT)
+                            .size(ButtonSize::SM)
+                            .tooltip("Next change (\u{2192})")
+                            .show(ui)
+                            .clicked()
+                        {
+                            window.step = Some(true);
+                        }
+                        if IconButton::new(&icons::CHEVRON_LEFT)
+                            .size(ButtonSize::SM)
+                            .tooltip("Previous change (\u{2190})")
+                            .show(ui)
+                            .clicked()
+                        {
+                            window.step = Some(false);
                         }
                     });
                 });
@@ -225,6 +264,7 @@ impl PineScripts {
             });
         if let Some(shown) = shown {
             let rect = shown.response.rect;
+            window.rect = Some(rect);
             // Following the rect keeps a resize from the left or top edge, where the window's own
             // minimum moves, in step with the drag on the heading.
             window.pos = Some(match pos {
@@ -339,14 +379,27 @@ fn diff_area(ui: &mut egui::Ui, window: &mut HistoryWindow, chrome: &Chrome) {
     style.bar_width = BAR_WIDTH;
     style.bar_inner_margin = BAR_INNER;
     style.bar_outer_margin = 0.0;
-    let mut scroll = egui::ScrollArea::vertical()
+    let scroll = egui::ScrollArea::vertical()
         .id_salt("pine-history-diff")
         .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .auto_shrink([false, false]);
-    if let Some(offset) = window.jump.take() {
-        scroll = scroll.vertical_scroll_offset(offset);
-    }
     let output = scroll.show_rows(ui, row_height, window.rows.len(), |ui, range| {
+        if let Some(forward) = window.step.take() {
+            if let Some(at) = nav(&window.marks, window.cursor, range.clone(), forward) {
+                window.cursor = Some(at);
+                window.jump = Some(window.marks[at].from);
+            }
+        }
+        if let Some(row) = window.jump.take() {
+            // `scroll_to_rect` is what gives the jump egui's smooth animation.
+            let pitch = row_height + ui.spacing().item_spacing.y;
+            let top = ui.max_rect().top() - range.start as f32 * pitch;
+            let rect = Rect::from_min_max(
+                pos2(ui.max_rect().left(), top + row as f32 * pitch),
+                pos2(ui.max_rect().right(), top + (row + 1) as f32 * pitch),
+            );
+            ui.scroll_to_rect(rect, Some(Align::Center));
+        }
         for at in range {
             let row = window.rows[at];
             ui.horizontal(|ui| {
@@ -383,23 +436,42 @@ fn diff_area(ui: &mut egui::Ui, window: &mut HistoryWindow, chrome: &Chrome) {
         pos2(output.inner_rect.right(), output.inner_rect.top()),
         pos2(outer.right(), output.inner_rect.bottom()),
     );
-    if let Some(from) = paint_marks(ui, bar, &window.marks) {
-        window.jump = Some(jump_offset(
-            from,
-            window.rows.len(),
-            row_height,
-            output.inner_rect.height(),
-        ));
+    if let Some(at) = paint_marks(ui, bar, &window.marks, window.rows.len()) {
+        window.cursor = Some(at);
+        window.jump = Some(window.marks[at].from);
     }
 }
 
-/// The offset that puts the row at `from` in the middle of the viewport, within the scroll range.
-fn jump_offset(from: f32, rows: usize, row_height: f32, view: f32) -> f32 {
-    let content = rows as f32 * row_height;
-    (from * content - view * 0.5).clamp(0.0, (content - view).max(0.0))
+/// The mark a step lands on: from the one last jumped to while it is on screen, otherwise from
+/// the visible rows. Clamps at the first and the last change instead of wrapping.
+fn nav(
+    marks: &[Mark],
+    cursor: Option<usize>,
+    range: std::ops::Range<usize>,
+    forward: bool,
+) -> Option<usize> {
+    let last = marks.len().checked_sub(1)?;
+    if let Some(at) = cursor.filter(|&at| marks[at].from < range.end && marks[at].to > range.start) {
+        return Some(if forward {
+            (at + 1).min(last)
+        } else {
+            at.saturating_sub(1)
+        });
+    }
+    Some(if forward {
+        marks
+            .iter()
+            .position(|mark| mark.from >= range.end)
+            .unwrap_or(last)
+    } else {
+        marks
+            .iter()
+            .rposition(|mark| mark.to <= range.start)
+            .unwrap_or(0)
+    })
 }
 
-/// The runs of changed rows as `[from, to]` fractions of the whole diff, adjacent rows merged.
+/// The runs of changed rows, adjacent rows merged.
 fn marks(rows: &[diff::Row]) -> Vec<Mark> {
     let mut runs: Vec<(usize, usize, bool, bool)> = Vec::new();
     for (at, row) in rows.iter().enumerate() {
@@ -417,11 +489,10 @@ fn marks(rows: &[diff::Row]) -> Vec<Mark> {
             _ => runs.push((at, at + 1, removed, added)),
         }
     }
-    let total = rows.len().max(1) as f32;
     runs.into_iter()
         .map(|(from, to, removed, added)| Mark {
-            from: from as f32 / total,
-            to: to as f32 / total,
+            from,
+            to,
             removed,
             added,
         })
@@ -430,16 +501,17 @@ fn marks(rows: &[diff::Row]) -> Vec<Mark> {
 
 /// Red for what the older source had, green for what the newer one adds, as on the rows.
 ///
-/// Returns the start of the mark a click landed on, so the diff can scroll to it.
-fn paint_marks(ui: &egui::Ui, bar: Rect, marks: &[Mark]) -> Option<f32> {
+/// Returns the mark a click landed on, so the diff can scroll to it.
+fn paint_marks(ui: &egui::Ui, bar: Rect, marks: &[Mark], rows: usize) -> Option<usize> {
     let painter = ui.painter();
     let pointer = ui.input(|input| input.pointer.interact_pos());
     let clicked = ui.input(|input| input.pointer.primary_clicked());
     let left = bar.left() + BAR_INNER;
+    let total = rows.max(1) as f32;
     let mut hit = None;
-    for mark in marks {
-        let top = bar.top() + bar.height() * mark.from;
-        let bottom = (bar.top() + bar.height() * mark.to).max(top + 3.0);
+    for (at, mark) in marks.iter().enumerate() {
+        let top = bar.top() + bar.height() * (mark.from as f32 / total);
+        let bottom = (bar.top() + bar.height() * (mark.to as f32 / total)).max(top + 3.0);
         let removed = Rect::from_min_max(pos2(left, top), pos2(left + MARK_WIDTH, bottom));
         let added = Rect::from_min_max(
             pos2(removed.right() + 1.0, top),
@@ -460,7 +532,7 @@ fn paint_marks(ui: &egui::Ui, bar: Rect, marks: &[Mark]) -> Option<f32> {
             if target.contains(pos) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 if clicked {
-                    hit = Some(mark.from);
+                    hit = Some(at);
                 }
             }
         }
@@ -560,19 +632,34 @@ mod tests {
         ];
         let marks = marks(&rows);
         assert_eq!(marks.len(), 2);
-        assert_eq!((marks[0].from, marks[0].to), (1.0 / 6.0, 3.0 / 6.0));
+        assert_eq!((marks[0].from, marks[0].to), (1, 3));
         assert!(marks[0].removed && marks[0].added);
-        assert_eq!((marks[1].from, marks[1].to), (4.0 / 6.0, 1.0));
+        assert_eq!((marks[1].from, marks[1].to), (4, 6));
         assert!(!marks[1].removed && marks[1].added);
     }
 
+    fn mark(from: usize, to: usize) -> Mark {
+        Mark {
+            from,
+            to,
+            removed: true,
+            added: false,
+        }
+    }
+
     #[test]
-    fn a_jump_centres_the_mark_and_stays_in_range() {
-        // 100 rows of 10 pt in a 100 pt viewport: the content is 1000 pt tall.
-        assert_eq!(jump_offset(0.5, 100, 10.0, 100.0), 450.0);
-        assert_eq!(jump_offset(0.0, 100, 10.0, 100.0), 0.0);
-        assert_eq!(jump_offset(1.0, 100, 10.0, 100.0), 900.0);
-        // Nothing to scroll when the content fits.
-        assert_eq!(jump_offset(0.5, 5, 10.0, 100.0), 0.0);
+    fn a_step_walks_the_changes_and_stops_at_the_ends() {
+        let marks = [mark(2, 4), mark(10, 12), mark(20, 21)];
+        // From the mark last jumped to.
+        assert_eq!(nav(&marks, Some(1), 10..13, true), Some(2));
+        assert_eq!(nav(&marks, Some(1), 10..13, false), Some(0));
+        // At the last change there is nowhere further down.
+        assert_eq!(nav(&marks, Some(2), 20..22, true), Some(2));
+        // After scrolling away, the step starts from the visible rows.
+        assert_eq!(nav(&marks, Some(0), 10..13, true), Some(2));
+        assert_eq!(nav(&marks, None, 10..13, false), Some(0));
+        assert_eq!(nav(&marks, None, 0..5, false), Some(0));
+        // Nothing to step through.
+        assert_eq!(nav(&[], None, 0..5, true), None);
     }
 }

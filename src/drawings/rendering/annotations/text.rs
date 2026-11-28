@@ -9,19 +9,11 @@ use egui::epaint::StrokeKind;
 /// Where the text's top-left corner sits from the point, in points: the box keeps the edge or
 /// corner its anchor names on the point, and one set to a side holds it `spacing.sm` off.
 fn text_offset(anchor: TextAnchor, size: egui::Vec2) -> egui::Vec2 {
+    if anchor == TextAnchor::Overlay {
+        return egui::Vec2::ZERO;
+    }
     // The share of the box that is left of the point and above it.
-    let (x, y) = match anchor {
-        TextAnchor::Overlay => return egui::Vec2::ZERO,
-        TextAnchor::Below => (0.5, 0.0),
-        TextAnchor::Above => (0.5, 1.0),
-        TextAnchor::Right => (0.0, 0.5),
-        TextAnchor::Left => (1.0, 0.5),
-        TextAnchor::BelowRight => (0.0, 0.0),
-        TextAnchor::BelowLeft => (1.0, 0.0),
-        TextAnchor::AboveRight => (0.0, 1.0),
-        TextAnchor::AboveLeft => (1.0, 1.0),
-        TextAnchor::Centered => (0.5, 0.5),
-    };
+    let (x, y) = anchor.fractions();
     let gap = DESIGN_TOKENS.spacing.sm;
     egui::vec2(
         -size.x * x + gap * (1.0 - 2.0 * x),

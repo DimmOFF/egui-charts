@@ -1552,6 +1552,15 @@ impl<'a> Evaluator<'a> {
                     style(6, "border_style", "style_solid"),
                 );
                 fields.insert("extend".to_owned(), argument(7, "extend"));
+                // `box.new(..., text_halign, text_valign)`: where the text sits inside the box.
+                fields.insert(
+                    "text_halign".to_owned(),
+                    style(13, "text_halign", "align_center"),
+                );
+                fields.insert(
+                    "text_valign".to_owned(),
+                    style(14, "text_valign", "align_center"),
+                );
             }
             DrawingKind::Fill => {
                 // `linefill.new(line1, line2, color)`: the fill reads its corners from the two
@@ -1688,10 +1697,11 @@ impl<'a> Evaluator<'a> {
             }
             "set_xloc" => set_field(object, "xloc", argument(0)),
             "set_extend" => set_field(object, "extend", argument(0)),
-            // The chart has no tooltip or per-drawing text alignment, so this is accepted and
-            // ignored rather than reported as missing.
-            "set_tooltip" | "set_textalign" | "set_text_halign" | "set_text_valign"
-            | "set_text_wrap" | "set_text_font_family" => {}
+            "set_text_halign" => set_field(object, "text_halign", argument(0)),
+            "set_text_valign" => set_field(object, "text_valign", argument(0)),
+            // The chart has no tooltip, so this is accepted and ignored rather than reported as
+            // missing.
+            "set_tooltip" | "set_textalign" | "set_text_wrap" | "set_text_font_family" => {}
             "delete" => set_field(object, "__deleted", Value::Bool(true)),
             "copy" => {
                 let fields = value::lock_object(object).clone();
@@ -3730,7 +3740,10 @@ fn drawing_output(object: &value::ObjectRef) -> Option<DrawingOutput> {
             fill_color: colour("fill_color"),
             width: number("border_width") as f32,
             style,
-            text_anchor: egui_charts::drawings::TextAnchor::Overlay,
+            text_anchor: box_text_anchor(
+                fields.get("text_halign").and_then(Value::text),
+                fields.get("text_valign").and_then(Value::text),
+            ),
             font_size,
             extend_left,
             extend_right,
@@ -3785,6 +3798,33 @@ fn label_anchor(style: &str) -> egui_charts::drawings::TextAnchor {
         "style_label_lower_left" => TextAnchor::AboveRight,
         "style_label_lower_right" => TextAnchor::AboveLeft,
         "style_none" => TextAnchor::AboveRight,
+        _ => TextAnchor::Centered,
+    }
+}
+
+/// Where a Pine box puts its text: `text.align_left`/`align_center`/`align_right` across and
+/// `text.align_top`/`align_middle`/`align_bottom` down, centred when the script names neither.
+fn box_text_anchor(halign: Option<&str>, valign: Option<&str>) -> egui_charts::drawings::TextAnchor {
+    use egui_charts::drawings::TextAnchor;
+    let x = match halign {
+        Some("align_left") => 0,
+        Some("align_right") => 2,
+        _ => 1,
+    };
+    let y = match valign {
+        Some("align_top") => 0,
+        Some("align_bottom") => 2,
+        _ => 1,
+    };
+    match (x, y) {
+        (0, 0) => TextAnchor::BelowRight,
+        (1, 0) => TextAnchor::Below,
+        (2, 0) => TextAnchor::BelowLeft,
+        (0, 1) => TextAnchor::Right,
+        (2, 1) => TextAnchor::Left,
+        (0, 2) => TextAnchor::AboveRight,
+        (1, 2) => TextAnchor::Above,
+        (2, 2) => TextAnchor::AboveLeft,
         _ => TextAnchor::Centered,
     }
 }
@@ -6333,6 +6373,29 @@ plot(close)
             .unwrap();
         assert_eq!(rectangle.fill_color, Some(Color32::BLUE));
         assert_eq!(rectangle.text, "t");
+        // `box.set_text_halign(bx, text.align_left)` with the default vertical centre.
+        assert_eq!(
+            rectangle.text_anchor,
+            egui_charts::drawings::TextAnchor::Right
+        );
+    }
+
+    #[test]
+    fn a_box_places_its_text_by_text_halign_and_text_valign() {
+        let output = run(
+            "indicator(\"T\", overlay=true)\nif barstate.islast\n    box.new(0, high, 1, low, text=\"x\", text_halign=text.align_right, text_valign=text.align_bottom)\nplot(close)\n",
+            &[1.0, 2.0],
+        );
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let rectangle = output
+            .drawings
+            .iter()
+            .find(|drawing| drawing.kind == DrawingKind::Box)
+            .unwrap();
+        assert_eq!(
+            rectangle.text_anchor,
+            egui_charts::drawings::TextAnchor::AboveLeft
+        );
     }
 
     #[test]

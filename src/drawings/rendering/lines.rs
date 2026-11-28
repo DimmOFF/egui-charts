@@ -6,10 +6,43 @@
 use super::ChartView;
 use super::style::{Acceleration, ellipse_arc, smooth_path};
 use crate::drawings::domain::Drawing;
+use crate::drawings::TextAnchor;
 use crate::styles::{stroke, typography};
 use crate::theme::ThemeExt;
 use crate::tokens::DESIGN_TOKENS;
 use egui::{Align, Align2, Color32, Pos2, Rect, Stroke, epaint::StrokeKind};
+
+/// The point a rectangle's text is painted at and the alignment that keeps it there: the corner or
+/// side [`TextAnchor`] names inside the rect, held `spacing.sm` off it. `Overlay` keeps the centre
+/// the rectangle tool has always used.
+fn rect_text_placement(rect: Rect, anchor: TextAnchor) -> (Pos2, Align2) {
+    if anchor == TextAnchor::Overlay {
+        return (rect.center(), Align2::CENTER_CENTER);
+    }
+    let (x, y) = anchor.fractions();
+    let pad = DESIGN_TOKENS.spacing.sm;
+    let pos = Pos2::new(
+        rect.left() + rect.width() * x + (1.0 - 2.0 * x) * pad,
+        rect.top() + rect.height() * y + (1.0 - 2.0 * y) * pad,
+    );
+    let align = Align2::new(
+        if x < 0.5 {
+            Align::LEFT
+        } else if x > 0.5 {
+            Align::RIGHT
+        } else {
+            Align::Center
+        },
+        if y < 0.5 {
+            Align::TOP
+        } else if y > 0.5 {
+            Align::BOTTOM
+        } else {
+            Align::Center
+        },
+    );
+    (pos, align)
+}
 
 impl Drawing {
     /// Draws the straight segment from `a` to `b` in the drawing's line style.
@@ -461,8 +494,8 @@ impl Drawing {
             // Main rectangle stroke
             painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
             if let &[a, b, ..] = self.points.as_slice() {
-                let center = Rect::from_two_pos(a, b).center();
-                self.render_placed_text(painter, center, Align2::CENTER_CENTER);
+                let (pos, anchor) = rect_text_placement(Rect::from_two_pos(a, b), self.text_anchor);
+                self.render_placed_text(painter, pos, anchor);
             }
         } else if self.points.len() == 1 {
             painter.circle_filled(self.points[0], DESIGN_TOKENS.rounding.md, color);
@@ -884,6 +917,24 @@ pub(super) fn arc_points(center: Pos2, edge: Pos2, clip: Rect, ppp: f32) -> Vec<
 mod tests {
     use super::*;
     use crate::drawings::rendering::{ChartView, sample_bars};
+
+    #[test]
+    fn a_rect_text_keeps_the_corner_its_anchor_names() {
+        let rect = Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(110.0, 220.0));
+        let pad = DESIGN_TOKENS.spacing.sm;
+        // `AboveLeft` holds the text's bottom-right corner inside the bottom-right of the box.
+        let (pos, align) = rect_text_placement(rect, TextAnchor::AboveLeft);
+        assert_eq!(align, Align2::RIGHT_BOTTOM);
+        assert_eq!(pos, egui::pos2(110.0 - pad, 220.0 - pad));
+        let (pos, align) = rect_text_placement(rect, TextAnchor::Below);
+        assert_eq!(align, Align2::CENTER_TOP);
+        assert_eq!(pos, egui::pos2(60.0, 20.0 + pad));
+        // The rectangle tool's own text stays centred.
+        assert_eq!(
+            rect_text_placement(rect, TextAnchor::Overlay),
+            (rect.center(), Align2::CENTER_CENTER)
+        );
+    }
 
     /// Expected points by hand, with a gap of 1 + 4 pt and s = 5 / sqrt(2) = 3.5355 along a 45
     /// degree normal. The rising line has midpoint (200, 200): up = (-s, -s) from it.

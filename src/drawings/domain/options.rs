@@ -1401,6 +1401,24 @@ pub enum TextAnchor {
     Centered,
 }
 
+impl TextAnchor {
+    /// The share of the box left of and above its point: 0 at the left or top edge, 1 at the right
+    /// or bottom one. `Overlay` names no placement and reads as the top-left corner.
+    pub(crate) fn fractions(self) -> (f32, f32) {
+        match self {
+            Self::Overlay | Self::BelowRight => (0.0, 0.0),
+            Self::Below => (0.5, 0.0),
+            Self::BelowLeft => (1.0, 0.0),
+            Self::Right => (0.0, 0.5),
+            Self::Centered => (0.5, 0.5),
+            Self::Left => (1.0, 0.5),
+            Self::AboveRight => (0.0, 1.0),
+            Self::Above => (0.5, 1.0),
+            Self::AboveLeft => (1.0, 1.0),
+        }
+    }
+}
+
 /// Independent readouts of a trend line, ray, extended line, info line or trend angle, and the
 /// placement of the text of those tools and of a horizontal line or ray or a vertical line,
 /// which have no readouts. Readouts start hidden except on an info line, see [`Self::for_tool`];

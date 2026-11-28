@@ -20,6 +20,10 @@ const NUMBER_WIDTH: f32 = 34.0;
 const GAP: f32 = 10.0;
 /// The width of the diff's scrollbar, wide enough to carry the change marks.
 const BAR_WIDTH: f32 = 12.0;
+/// The gap between the content and the scrollbar; the marks start here.
+const BAR_INNER: f32 = 2.0;
+/// The width of one mark stripe; red and green sit side by side on the bar.
+const MARK_WIDTH: f32 = 5.0;
 
 /// The window while it is open.
 pub(super) struct HistoryWindow {
@@ -33,6 +37,8 @@ pub(super) struct HistoryWindow {
     rows: Vec<diff::Row>,
     /// The runs of changed rows, as fractions of the whole diff, for the scrollbar marks.
     marks: Vec<Mark>,
+    /// A scroll offset to apply on the next frame, set by a click on a mark.
+    jump: Option<f32>,
     /// Where the window was left; `None` until it is first shown, which centres it.
     pos: Option<egui::Pos2>,
 }
@@ -55,6 +61,7 @@ impl HistoryWindow {
             right: Vec::new(),
             rows: Vec::new(),
             marks: Vec::new(),
+            jump: None,
             pos: None,
         }
     }
@@ -65,6 +72,7 @@ impl HistoryWindow {
         self.right.clear();
         self.rows.clear();
         self.marks.clear();
+        self.jump = None;
         let Some(current) = self.versions.get(self.selected) else {
             return;
         };
@@ -195,7 +203,7 @@ impl PineScripts {
                         Layout::top_down(Align::Min),
                         |ui| {
                             headers(ui, &window, &chrome);
-                            diff_area(ui, &window, &chrome);
+                            diff_area(ui, &mut window, &chrome);
                         },
                     );
                 });
@@ -314,7 +322,7 @@ fn headers(ui: &mut egui::Ui, window: &HistoryWindow, _chrome: &Chrome) {
 }
 
 /// The aligned rows, drawn as two clipped columns so a long line never widens the window.
-fn diff_area(ui: &mut egui::Ui, window: &HistoryWindow, chrome: &Chrome) {
+fn diff_area(ui: &mut egui::Ui, window: &mut HistoryWindow, chrome: &Chrome) {
     let font = TextStyle::Monospace.resolve(ui.style());
     let row_height = ui.text_style_height(&TextStyle::Monospace);
     let palette = if ui.visuals().dark_mode {
@@ -326,52 +334,69 @@ fn diff_area(ui: &mut egui::Ui, window: &HistoryWindow, chrome: &Chrome) {
     // A solid bar wide enough for the marks, instead of the thin floating one the rest of the
     // app uses.
     let outer = ui.available_rect_before_wrap();
-    let scroll = &mut ui.spacing_mut().scroll;
-    scroll.floating = false;
-    scroll.bar_width = BAR_WIDTH;
-    scroll.bar_inner_margin = 2.0;
-    scroll.bar_outer_margin = 0.0;
-    egui::ScrollArea::vertical()
+    let style = &mut ui.spacing_mut().scroll;
+    style.floating = false;
+    style.bar_width = BAR_WIDTH;
+    style.bar_inner_margin = BAR_INNER;
+    style.bar_outer_margin = 0.0;
+    let mut scroll = egui::ScrollArea::vertical()
         .id_salt("pine-history-diff")
         .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible)
-        .auto_shrink([false, false])
-        .show_rows(ui, row_height, window.rows.len(), |ui, range| {
-            for at in range {
-                let row = window.rows[at];
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = GAP;
-                    cell(
-                        ui,
-                        pane,
-                        row_height,
-                        row.left,
-                        &window.left,
-                        row.kind,
-                        true,
-                        &font,
-                        palette,
-                        chrome,
-                    );
-                    cell(
-                        ui,
-                        pane,
-                        row_height,
-                        row.right,
-                        &window.right,
-                        row.kind,
-                        false,
-                        &font,
-                        palette,
-                        chrome,
-                    );
-                });
-            }
-        });
+        .auto_shrink([false, false]);
+    if let Some(offset) = window.jump.take() {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
+    let output = scroll.show_rows(ui, row_height, window.rows.len(), |ui, range| {
+        for at in range {
+            let row = window.rows[at];
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                cell(
+                    ui,
+                    pane,
+                    row_height,
+                    row.left,
+                    &window.left,
+                    row.kind,
+                    true,
+                    &font,
+                    palette,
+                    chrome,
+                );
+                cell(
+                    ui,
+                    pane,
+                    row_height,
+                    row.right,
+                    &window.right,
+                    row.kind,
+                    false,
+                    &font,
+                    palette,
+                    chrome,
+                );
+            });
+        }
+    });
+    // The bar starts where the content ends, so the marks never cover a line of code.
     let bar = Rect::from_min_max(
-        pos2(outer.right() - BAR_WIDTH, outer.top()),
-        pos2(outer.right(), outer.bottom()),
+        pos2(output.inner_rect.right(), output.inner_rect.top()),
+        pos2(outer.right(), output.inner_rect.bottom()),
     );
-    paint_marks(ui, bar, &window.marks);
+    if let Some(from) = paint_marks(ui, bar, &window.marks) {
+        window.jump = Some(jump_offset(
+            from,
+            window.rows.len(),
+            row_height,
+            output.inner_rect.height(),
+        ));
+    }
+}
+
+/// The offset that puts the row at `from` in the middle of the viewport, within the scroll range.
+fn jump_offset(from: f32, rows: usize, row_height: f32, view: f32) -> f32 {
+    let content = rows as f32 * row_height;
+    (from * content - view * 0.5).clamp(0.0, (content - view).max(0.0))
 }
 
 /// The runs of changed rows as `[from, to]` fractions of the whole diff, adjacent rows merged.
@@ -404,28 +429,43 @@ fn marks(rows: &[diff::Row]) -> Vec<Mark> {
 }
 
 /// Red for what the older source had, green for what the newer one adds, as on the rows.
-fn paint_marks(ui: &egui::Ui, bar: Rect, marks: &[Mark]) {
+///
+/// Returns the start of the mark a click landed on, so the diff can scroll to it.
+fn paint_marks(ui: &egui::Ui, bar: Rect, marks: &[Mark]) -> Option<f32> {
     let painter = ui.painter();
+    let pointer = ui.input(|input| input.pointer.interact_pos());
+    let clicked = ui.input(|input| input.pointer.primary_clicked());
+    let left = bar.left() + BAR_INNER;
+    let mut hit = None;
     for mark in marks {
         let top = bar.top() + bar.height() * mark.from;
-        let bottom = (bar.top() + bar.height() * mark.to).max(top + 2.0);
+        let bottom = (bar.top() + bar.height() * mark.to).max(top + 3.0);
+        let removed = Rect::from_min_max(pos2(left, top), pos2(left + MARK_WIDTH, bottom));
+        let added = Rect::from_min_max(
+            pos2(removed.right() + 1.0, top),
+            pos2(removed.right() + 1.0 + MARK_WIDTH, bottom),
+        );
         if mark.removed {
-            let left = bar.left() + 3.0;
-            painter.rect_filled(
-                Rect::from_min_max(pos2(left, top), pos2(left + 3.0, bottom)),
-                1.0,
-                REMOVED,
-            );
+            painter.rect_filled(removed, 1.0, REMOVED);
         }
         if mark.added {
-            let left = bar.left() + 7.0;
-            painter.rect_filled(
-                Rect::from_min_max(pos2(left, top), pos2(left + 3.0, bottom)),
-                1.0,
-                ADDED,
+            painter.rect_filled(added, 1.0, ADDED);
+        }
+        if let Some(pos) = pointer {
+            // A little slack on each side, so a mark one row tall is still easy to hit.
+            let target = Rect::from_min_max(
+                pos2(removed.left() - 1.0, top - 2.0),
+                pos2(added.right() + 1.0, bottom + 2.0),
             );
+            if target.contains(pos) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                if clicked {
+                    hit = Some(mark.from);
+                }
+            }
         }
     }
+    hit
 }
 
 /// The colour of a line the newer source does not keep, as TradingView paints it.
@@ -524,5 +564,15 @@ mod tests {
         assert!(marks[0].removed && marks[0].added);
         assert_eq!((marks[1].from, marks[1].to), (4.0 / 6.0, 1.0));
         assert!(!marks[1].removed && marks[1].added);
+    }
+
+    #[test]
+    fn a_jump_centres_the_mark_and_stays_in_range() {
+        // 100 rows of 10 pt in a 100 pt viewport: the content is 1000 pt tall.
+        assert_eq!(jump_offset(0.5, 100, 10.0, 100.0), 450.0);
+        assert_eq!(jump_offset(0.0, 100, 10.0, 100.0), 0.0);
+        assert_eq!(jump_offset(1.0, 100, 10.0, 100.0), 900.0);
+        // Nothing to scroll when the content fits.
+        assert_eq!(jump_offset(0.5, 5, 10.0, 100.0), 0.0);
     }
 }

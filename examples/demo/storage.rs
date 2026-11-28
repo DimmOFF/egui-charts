@@ -946,7 +946,10 @@ mod tests {
         let invalid_slot = valid.replace("\"active_slot\":0", "\"active_slot\":99");
         let invalid_comparisons = valid.replace("\"comparisons\":[[]]", "\"comparisons\":[]");
         let invalid_chart = valid.replace("\"charts\":[", "\"charts\":[{\"symbol\":false},");
-        let unsupported = valid.replace("\"version\":3", "\"version\":999");
+        let unsupported = valid.replace(
+            &format!("\"version\":{}", SavedLayout::VERSION),
+            "\"version\":999",
+        );
         for json in [
             "{",
             invalid_slot.as_str(),

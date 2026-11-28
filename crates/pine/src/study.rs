@@ -15,7 +15,7 @@ use egui_charts::studies::{
 use crate::Script;
 use crate::ast::InputDecl;
 use crate::runtime::{
-    Context, DrawingKind, DrawingOutput, RunOutput, SecurityData, ShapeMark,
+    Context, DrawingKind, DrawingOutput, RunOutput, SecurityData, ShapeMark, pine_period,
 };
 use crate::value::Value;
 
@@ -780,6 +780,17 @@ fn study_shape(mark: &ShapeMark) -> Drawing {
     drawing
 }
 
+/// The timeframe an `input.timeframe` default names: Pine's `5`, `60`, `240`, `D` or `1D`, or a
+/// bare minute count the presets leave out, such as `10`.
+fn pine_timeframe(text: &str) -> Option<Timeframe> {
+    Timeframe::from_resolution(text)
+        .or_else(|| text.parse().ok())
+        .or_else(|| {
+            let minutes = text.parse::<u64>().ok().filter(|minutes| *minutes > 0)?;
+            std::num::NonZeroU64::new(minutes * 60).map(Timeframe::Custom)
+        })
+}
+
 /// The library schema of one `input.*` call.
 fn study_input(decl: &InputDecl) -> StudyInput {
     let id = decl.key.clone();
@@ -804,9 +815,10 @@ fn study_input(decl: &InputDecl) -> StudyInput {
             InputValue::Color(default.color().unwrap_or(Color32::WHITE)),
             InputKind::Color,
         ),
-        (crate::ast::InputKind::Timeframe, _) => {
-            (InputValue::Timeframe(None), InputKind::Timeframe)
-        }
+        (crate::ast::InputKind::Timeframe, default) => (
+            InputValue::Timeframe(default.text().and_then(pine_timeframe)),
+            InputKind::Timeframe,
+        ),
         (crate::ast::InputKind::Symbol, _) => {
             (InputValue::Symbol(String::new()), InputKind::Symbol)
         }
@@ -896,8 +908,9 @@ fn pine_value(decl: &InputDecl, value: &InputValue) -> Value {
             Value::Str(price_source_name(*source).into())
         }
         InputValue::Source(_) => Value::Na,
+        // The script reads Pine's own spelling, `60` and not the chart's `1h`.
         InputValue::Timeframe(timeframe) => timeframe
-            .map(|timeframe| Value::Str(timeframe.as_str().into_owned().into()))
+            .map(|timeframe| Value::Str(pine_period(timeframe).into()))
             .unwrap_or(Value::Na),
         InputValue::Symbol(symbol) => Value::Str(symbol.clone().into()),
         InputValue::Text(text) => Value::Str(text.clone().into()),
@@ -1077,6 +1090,38 @@ mod tests {
         assert!(!study.set_chart_colors(background, foreground));
         study.calculate(&bars(&[1.0]));
         assert_eq!(study.values().line(0), &[16.0]);
+    }
+
+    /// A timeframe input shows the default its script declares, and an edit reaches the script as
+    /// the period Pine spells, not the chart's `1h`.
+    #[test]
+    fn a_timeframe_input_keeps_its_default_and_hands_the_script_a_pine_period() {
+        let mut study = PineStudy::new(
+            "indicator(\"T\")\ntf = input.timeframe(\"10\", \"TF\")\nplot(str.tonumber(tf))\n",
+        )
+        .unwrap();
+        let custom = Timeframe::Custom(600.try_into().unwrap());
+        assert_eq!(study.inputs()[0].value, InputValue::Timeframe(Some(custom)));
+        study.calculate(&bars(&[1.0]));
+        assert_eq!(study.values().line(0), &[10.0]);
+        study
+            .set_input("TF", InputValue::Timeframe(Some(Timeframe::Hour4)))
+            .unwrap();
+        study.calculate(&bars(&[1.0]));
+        assert_eq!(study.values().line(0), &[240.0]);
+
+        let named = |default: &str| {
+            PineStudy::new(&format!(
+                "indicator(\"T\")\ntf = input.timeframe(\"{default}\", \"TF\")\nplot(1)\n"
+            ))
+            .unwrap()
+            .inputs()[0]
+                .value
+                .clone()
+        };
+        assert_eq!(named("60"), InputValue::Timeframe(Some(Timeframe::Hour1)));
+        assert_eq!(named("D"), InputValue::Timeframe(Some(Timeframe::Day1)));
+        assert_eq!(named(""), InputValue::Timeframe(None));
     }
 
     /// A session input is edited as two times and still holds the text the script reads.

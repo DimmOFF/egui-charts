@@ -4031,7 +4031,7 @@ fn legacy_name(name: &str) -> Option<String> {
 
 /// The chart interval as Pine spells it: `1`, `15`, `60`, `240`, `D`, `W`, `M`, with a leading
 /// count only when it is more than one.
-fn pine_period(timeframe: egui_charts::model::Timeframe) -> String {
+pub(crate) fn pine_period(timeframe: egui_charts::model::Timeframe) -> String {
     // A trade-based interval has no time period; its chart label is the closest answer.
     if timeframe.duration_ms() == 0 {
         return timeframe.as_str().into_owned();

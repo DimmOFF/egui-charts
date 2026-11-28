@@ -1044,7 +1044,7 @@ struct Document<T> {
 
 impl SavedLayout {
     /// The version of the document [`to_json`](Self::to_json) writes.
-    pub const VERSION: u32 = 3;
+    pub const VERSION: u32 = 4;
 
     /// `charts` in the order of their slots, arranged as `mode` in the preset proportions:
     /// assign [`sizing`](Self::sizing) to keep other sizes.
@@ -1070,8 +1070,23 @@ impl SavedLayout {
     /// invalid JSON and on a version this release does not know.
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         let document: Document<serde_json::Value> = serde_json::from_str(json)?;
-        match document.version {
-            1..=Self::VERSION => serde_json::from_value(document.layout),
+        let version = document.version;
+        match version {
+            1..=Self::VERSION => {
+                let mut layout: Self = serde_json::from_value(document.layout)?;
+                // Before version 4 every timeframe input was saved as the chart interval, even
+                // where its script declared a default; an unset one takes that default again.
+                if version < 4 {
+                    for chart in &mut layout.charts {
+                        for saved in &mut chart.studies {
+                            saved.study.inputs.retain(|(_, value)| {
+                                !matches!(value, crate::studies::InputValue::Timeframe(None))
+                            });
+                        }
+                    }
+                }
+                Ok(layout)
+            }
             version => Err(serde::de::Error::custom(format!(
                 "unsupported layout version {version}, expected {}",
                 Self::VERSION
@@ -1459,8 +1474,70 @@ mod tests {
         restored.restore(&migrated.charts[0]).unwrap();
         assert_eq!(restored.chart_type(), ChartType::Line);
 
-        let newer = json.replacen("\"version\":3", "\"version\":99", 1);
+        let newer = json.replacen(
+            &format!("\"version\":{}", SavedLayout::VERSION),
+            "\"version\":99",
+            1,
+        );
         assert!(SavedLayout::from_json(&newer).is_err());
+    }
+
+    /// A layout saved before version 4 stored every timeframe input as the chart interval, so it
+    /// now takes the script's default; one saved since keeps a chosen chart interval.
+    #[test]
+    fn an_older_layout_lets_a_timeframe_input_take_its_default() {
+        use crate::studies::{CustomIndicator, IndicatorValue, InputKind, InputValue, StudyInput};
+        let bars = vec![Bar::new(
+            Utc.timestamp_opt(0, 0).unwrap(),
+            1.0,
+            2.0,
+            0.5,
+            1.5,
+            10.0,
+        )];
+        let mut factory = IndicatorFactory::new();
+        factory.register("Higher", || {
+            Box::new(
+                CustomIndicator::new("Higher", |bars| {
+                    bars.iter()
+                        .map(|bar| IndicatorValue::Single(bar.close))
+                        .collect()
+                })
+                .with_inputs(
+                    vec![StudyInput::new(
+                        "tf",
+                        "TF",
+                        InputValue::Timeframe(Some(Timeframe::Hour1)),
+                        InputKind::Timeframe,
+                    )],
+                    |bars, _| {
+                        bars.iter()
+                            .map(|bar| IndicatorValue::Single(bar.close))
+                            .collect()
+                    },
+                )
+                .unwrap(),
+            )
+        });
+        let mut chart = Chart::new(BarData::from_bars(bars));
+        chart.add_indicator(factory.create("Higher").unwrap());
+        let mut snapshot = chart.snapshot_with(&factory).unwrap();
+        snapshot.studies[0].study.inputs = vec![("tf".into(), InputValue::Timeframe(None))];
+        let json = SavedLayout::new(ChartLayoutMode::Single, vec![snapshot])
+            .to_json()
+            .unwrap();
+        let older = json.replacen(
+            &format!("\"version\":{}", SavedLayout::VERSION),
+            "\"version\":3",
+            1,
+        );
+        let migrated = SavedLayout::from_json(&older).unwrap();
+        assert!(migrated.charts[0].studies[0].study.inputs.is_empty());
+        let kept = SavedLayout::from_json(&json).unwrap();
+        assert_eq!(
+            kept.charts[0].studies[0].study.inputs,
+            vec![("tf".to_owned(), InputValue::Timeframe(None))]
+        );
     }
 
     /// A document that restore accepts saves a layout that loads again: values the next save

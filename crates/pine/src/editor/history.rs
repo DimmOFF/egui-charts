@@ -4,11 +4,12 @@
 //! as TradingView does. The rows come from [`crate::diff`], so an edited line reads as one changed
 //! row with both of its sides on it.
 
-use egui::{Align, Align2, Color32, Layout, Sense, TextStyle, pos2, vec2};
+use egui::{Align, Align2, Color32, Layout, Rect, Sense, TextStyle, pos2, vec2};
 use egui_charts::icons::icons;
 use egui_charts::ui_kit::buttons::{Button, ButtonSize, IconButton};
 
-use super::{Chrome, Level, PineScripts, unix_now};
+use super::syntax::{self, Palette};
+use super::{Chrome, Level, PineScripts, pine_layout_job, unix_now};
 use crate::diff::{self, Kind};
 use crate::store::{ScriptId, ScriptStore, VersionMeta};
 
@@ -273,6 +274,11 @@ fn headers(ui: &mut egui::Ui, window: &HistoryWindow, _chrome: &Chrome) {
 fn diff_area(ui: &mut egui::Ui, window: &HistoryWindow, chrome: &Chrome) {
     let font = TextStyle::Monospace.resolve(ui.style());
     let row_height = ui.text_style_height(&TextStyle::Monospace);
+    let palette = if ui.visuals().dark_mode {
+        &syntax::DARK
+    } else {
+        &syntax::LIGHT
+    };
     let pane = ((ui.available_width() - GAP) / 2.0).max(60.0);
     egui::ScrollArea::vertical()
         .id_salt("pine-history-diff")
@@ -291,6 +297,7 @@ fn diff_area(ui: &mut egui::Ui, window: &HistoryWindow, chrome: &Chrome) {
                         row.kind,
                         true,
                         &font,
+                        palette,
                         chrome,
                     );
                     cell(
@@ -302,6 +309,7 @@ fn diff_area(ui: &mut egui::Ui, window: &HistoryWindow, chrome: &Chrome) {
                         row.kind,
                         false,
                         &font,
+                        palette,
                         chrome,
                     );
                 });
@@ -309,7 +317,12 @@ fn diff_area(ui: &mut egui::Ui, window: &HistoryWindow, chrome: &Chrome) {
         });
 }
 
-/// One line of one pane: the tint of its kind, the line number and the clipped text.
+/// The colour of a line the newer source does not keep, as TradingView paints it.
+const REMOVED: Color32 = Color32::from_rgb(0xf2, 0x36, 0x45);
+/// The colour of a line the newer source adds.
+const ADDED: Color32 = Color32::from_rgb(0x26, 0xa6, 0x9a);
+
+/// One line of one pane: the tint of its kind, the line number and the clipped, coloured text.
 #[allow(clippy::too_many_arguments)]
 fn cell(
     ui: &mut egui::Ui,
@@ -320,21 +333,30 @@ fn cell(
     kind: Kind,
     left_side: bool,
     font: &egui::FontId,
+    palette: &Palette,
     chrome: &Chrome,
 ) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let tint = match (kind, left_side) {
-        (Kind::Changed, _) => Color32::from_rgba_unmultiplied(0x74, 0x9b, 0xf3, 34),
-        (Kind::Removed, true) => Color32::from_rgba_unmultiplied(0xf2, 0x36, 0x45, 30),
-        (Kind::Added, false) => Color32::from_rgba_unmultiplied(0x2e, 0xb9, 0x7a, 30),
-        _ => Color32::TRANSPARENT,
+    let changed = match kind {
+        Kind::Changed => Some(if left_side { REMOVED } else { ADDED }),
+        Kind::Removed if left_side => Some(REMOVED),
+        Kind::Added if !left_side => Some(ADDED),
+        _ => None,
     };
-    if tint != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, 0.0, tint);
+    if let Some(color) = changed {
+        ui.painter().rect_filled(
+            rect,
+            0.0,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 40),
+        );
+        // The bar on the outer edge, as TradingView marks the line.
+        let bar = Rect::from_min_max(pos2(rect.right() - 3.0, rect.top()), rect.right_bottom());
+        ui.painter().rect_filled(bar, 0.0, color);
     }
     let Some(line) = line else {
         return;
     };
+    let text = lines.get(line).map_or("", String::as_str);
     let painter = ui.painter().with_clip_rect(rect);
     painter.text(
         pos2(rect.left() + NUMBER_WIDTH - 6.0, rect.top()),
@@ -343,11 +365,11 @@ fn cell(
         font.clone(),
         chrome.gutter,
     );
-    painter.text(
+    let job = pine_layout_job(ui, text, &syntax::tokenize(text), palette, &[]);
+    let galley = painter.layout_job(job);
+    painter.galley(
         pos2(rect.left() + NUMBER_WIDTH + 2.0, rect.top()),
-        Align2::LEFT_TOP,
-        lines.get(line).map_or("", String::as_str),
-        font.clone(),
+        galley,
         ui.visuals().text_color(),
     );
 }

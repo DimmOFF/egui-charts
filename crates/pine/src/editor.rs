@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use egui::{Align, Color32, Layout, Pos2, Rect, Sense, Stroke, TextStyle, UiBuilder, pos2, vec2};
-use egui_charts::icons::icons;
+use egui_charts::icons::{Icon, icons};
 use egui_charts::studies::{CustomIndicator, Indicator, IndicatorFactory};
 use egui_charts::ui_kit::buttons::{Button, ButtonSize, IconButton};
 use egui_charts::widget::{Chart, SeriesId};
@@ -773,20 +773,25 @@ impl PineScripts {
             .collect();
         let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
             ui.set_min_width(250.0);
-            if menu_item(ui, "Save script", "Ctrl+S", true) {
+            if icon_item(ui, &icons::PUBLISH, "Save script", "Ctrl+S", true) {
                 *action = Some(MenuAction::Save);
             }
-            if menu_item(ui, "Make a copy\u{2026}", "", has_script) {
+            if icon_item(ui, &icons::DUPLICATE, "Make a copy\u{2026}", "", has_script) {
                 *action = Some(MenuAction::Copy);
             }
-            if menu_item(ui, "Rename\u{2026}", "", has_script) {
+            if icon_item(ui, &icons::PENCIL, "Rename\u{2026}", "", has_script) {
                 *action = Some(MenuAction::Rename);
             }
-            if menu_item(ui, "Version history\u{2026}", "", has_script) {
+            if icon_item(ui, &icons::ROTATE_CCW, "Version history\u{2026}", "", has_script) {
                 *action = Some(MenuAction::History);
             }
             ui.separator();
-            ui.menu_button("Create new", |ui| {
+            let plus = icons::PLUS.as_image_tinted(vec2(14.0, 14.0), ui.visuals().text_color());
+            egui::containers::menu::MenuButton::from_button(egui::Button::image_and_text(
+                plus,
+                "Create new",
+            ))
+            .ui(ui, |ui| {
                 for (label, kind) in [
                     ("Indicator", NewKind::Indicator),
                     ("Strategy", NewKind::Strategy),
@@ -809,7 +814,7 @@ impl PineScripts {
                 }
             }
             ui.separator();
-            if menu_item(ui, "Open script\u{2026}", "Ctrl+O", true) {
+            if icon_item(ui, &icons::FOLDER_OPEN, "Open script\u{2026}", "Ctrl+O", true) {
                 *action = Some(MenuAction::OpenDialog);
             }
         });
@@ -2292,6 +2297,20 @@ impl PineScripts {
 /// A menu entry with an optional shortcut at its right; closes the menu when clicked.
 fn menu_item(ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
     let mut button = egui::Button::new(label);
+    if !shortcut.is_empty() {
+        button = button.shortcut_text(shortcut);
+    }
+    let clicked = ui.add_enabled(enabled, button).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// A menu entry with a leading icon, as TradingView's script menu.
+fn icon_item(ui: &mut egui::Ui, icon: &Icon, label: &str, shortcut: &str, enabled: bool) -> bool {
+    let image = icon.as_image_tinted(vec2(14.0, 14.0), ui.visuals().text_color());
+    let mut button = egui::Button::image_and_text(image, label);
     if !shortcut.is_empty() {
         button = button.shortcut_text(shortcut);
     }

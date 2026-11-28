@@ -40,6 +40,8 @@
 pub mod ast;
 pub mod builtins;
 #[cfg(feature = "editor")]
+pub mod diff;
+#[cfg(feature = "editor")]
 pub mod editor;
 pub mod lexer;
 pub mod parser;

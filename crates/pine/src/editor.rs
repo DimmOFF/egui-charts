@@ -9,6 +9,7 @@
 //! save, rename and delete, so what the editor shows is what a restart finds.
 
 mod assist;
+mod history;
 mod syntax;
 
 use std::collections::BTreeMap;
@@ -28,6 +29,7 @@ use crate::store::{
     FsScriptStore, MemoryScriptStore, ScriptId, ScriptKind, ScriptMeta, ScriptStore, StoreConfig,
     VersionId,
 };
+use history::HistoryWindow;
 use syntax::{Palette, Token};
 
 /// What a new script starts as.
@@ -98,6 +100,8 @@ pub struct PineScripts {
     drafts_saved_at: f64,
     /// The "Open my script" dialog, while it is shown.
     dialog: Option<OpenDialog>,
+    /// The "Version history" window, while it is shown.
+    history: Option<HistoryWindow>,
     /// Lines (1-based) the live check reports a problem on.
     marks: Vec<usize>,
     /// What the live check reports for the draft, with the lines its marks come from.
@@ -148,6 +152,7 @@ impl Default for PineScripts {
             drafts: BTreeMap::new(),
             drafts_saved_at: 0.0,
             dialog: None,
+            history: None,
             marks: Vec::new(),
             problems: Vec::new(),
             find: FindState::default(),
@@ -260,6 +265,7 @@ enum MenuAction {
     Update,
     Open(usize),
     OpenDialog,
+    History,
 }
 
 /// The editor state kept beside the scripts.
@@ -584,6 +590,7 @@ impl PineScripts {
             });
         if close {
             self.open = false;
+            self.history = None;
         }
         changed
     }
@@ -609,6 +616,7 @@ impl PineScripts {
             });
         if close {
             self.open = false;
+            self.history = None;
         }
         changed
     }
@@ -690,6 +698,7 @@ impl PineScripts {
             self.status_bar(ui, &chrome);
         });
         changed |= self.open_dialog(ui.ctx());
+        changed |= self.history_window(ui.ctx());
         changed
     }
 
@@ -773,8 +782,9 @@ impl PineScripts {
             if menu_item(ui, "Rename\u{2026}", "", has_script) {
                 *action = Some(MenuAction::Rename);
             }
-            ui.add_enabled(false, egui::Button::new("Version history\u{2026}"))
-                .on_disabled_hover_text("Not implemented yet");
+            if menu_item(ui, "Version history\u{2026}", "", has_script) {
+                *action = Some(MenuAction::History);
+            }
             ui.separator();
             ui.menu_button("Create new", |ui| {
                 for (label, kind) in [
@@ -873,6 +883,7 @@ impl PineScripts {
             Some(MenuAction::Update) => changed |= self.add_to_chart(on_chart),
             Some(MenuAction::Open(at)) => self.select(at),
             Some(MenuAction::OpenDialog) => self.dialog = Some(OpenDialog::default()),
+            Some(MenuAction::History) => self.open_history(),
             None => {}
         }
         changed
@@ -1913,6 +1924,7 @@ impl PineScripts {
     /// Opens the stored script `at` in the editor, with the draft typed since its last save.
     fn select(&mut self, at: usize) {
         self.keep_draft();
+        self.history = None;
         let Some(script) = self.scripts.get(at) else {
             return;
         };
@@ -1948,6 +1960,7 @@ impl PineScripts {
         }
         self.scripts.remove(at);
         self.drafts.remove(&script.id);
+        self.history = None;
         match self.editing {
             Some(editing) if editing == at => {
                 self.editing = None;

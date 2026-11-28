@@ -18,6 +18,8 @@ const LIST_WIDTH: f32 = 190.0;
 const NUMBER_WIDTH: f32 = 34.0;
 /// The gap between the two panes.
 const GAP: f32 = 10.0;
+/// The width of the diff's scrollbar, wide enough to carry the change marks.
+const BAR_WIDTH: f32 = 12.0;
 
 /// The window while it is open.
 pub(super) struct HistoryWindow {
@@ -29,6 +31,18 @@ pub(super) struct HistoryWindow {
     left: Vec<String>,
     right: Vec<String>,
     rows: Vec<diff::Row>,
+    /// The runs of changed rows, as fractions of the whole diff, for the scrollbar marks.
+    marks: Vec<Mark>,
+    /// Where the window was left; `None` until it is first shown, which centres it.
+    pos: Option<egui::Pos2>,
+}
+
+/// A run of changed rows, for the marks on the diff's scrollbar.
+struct Mark {
+    from: f32,
+    to: f32,
+    removed: bool,
+    added: bool,
 }
 
 impl HistoryWindow {
@@ -40,6 +54,8 @@ impl HistoryWindow {
             left: Vec::new(),
             right: Vec::new(),
             rows: Vec::new(),
+            marks: Vec::new(),
+            pos: None,
         }
     }
 
@@ -48,6 +64,7 @@ impl HistoryWindow {
         self.left.clear();
         self.right.clear();
         self.rows.clear();
+        self.marks.clear();
         let Some(current) = self.versions.get(self.selected) else {
             return;
         };
@@ -62,6 +79,7 @@ impl HistoryWindow {
         self.rows = diff::rows(&previous, &current.source);
         self.left = previous.lines().map(str::to_owned).collect();
         self.right = current.source.lines().map(str::to_owned).collect();
+        self.marks = marks(&self.rows);
     }
 
     /// The version a header names, or `None` for the oldest one, which has nothing before it.
@@ -101,14 +119,24 @@ impl PineScripts {
         let mut keep = !ctx.input(|input| input.key_pressed(egui::Key::Escape));
         let mut pick = None;
         let mut restore = false;
+        let mut drag = egui::Vec2::ZERO;
+        let pos = window.pos;
         let chrome = Chrome::new(ctx.global_style().visuals.dark_mode);
-        egui::Window::new("Version history")
+        let mut builder = egui::Window::new("Version history")
             .title_bar(false)
             .collapsible(false)
+            // Without a title bar egui would drag the window from anywhere; the heading is the
+            // only handle, so a drag in the diff never moves it.
+            .movable(false)
             .resizable(true)
             .default_size([1000.0, 640.0])
-            .min_size([560.0, 320.0])
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .min_size([560.0, 320.0]);
+        builder = match pos {
+            Some(pos) => builder.current_pos(pos),
+            // The first frame centres the window; the title then moves it.
+            None => builder.anchor(Align2::CENTER_CENTER, [0.0, 0.0]),
+        };
+        let shown = builder
             .frame(
                 egui::Frame::new()
                     .fill(chrome.code_bg)
@@ -117,7 +145,13 @@ impl PineScripts {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading("Version history");
+                    let title = ui.add(
+                        egui::Label::new(egui::RichText::new("Version history").heading())
+                            .sense(Sense::drag()),
+                    );
+                    if title.dragged() {
+                        drag = title.drag_delta();
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if IconButton::new(&icons::CLOSE)
                             .size(ButtonSize::SM)
@@ -181,6 +215,15 @@ impl PineScripts {
                     });
                 });
             });
+        if let Some(shown) = shown {
+            let rect = shown.response.rect;
+            // Following the rect keeps a resize from the left or top edge, where the window's own
+            // minimum moves, in step with the drag on the heading.
+            window.pos = Some(match pos {
+                Some(pos) if drag != egui::Vec2::ZERO => pos + drag,
+                _ => rect.min,
+            });
+        }
         if let Some(at) = pick {
             window.selected = at;
             window.load(&*self.store);
@@ -280,8 +323,17 @@ fn diff_area(ui: &mut egui::Ui, window: &HistoryWindow, chrome: &Chrome) {
         &syntax::LIGHT
     };
     let pane = ((ui.available_width() - GAP) / 2.0).max(60.0);
+    // A solid bar wide enough for the marks, instead of the thin floating one the rest of the
+    // app uses.
+    let outer = ui.available_rect_before_wrap();
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating = false;
+    scroll.bar_width = BAR_WIDTH;
+    scroll.bar_inner_margin = 2.0;
+    scroll.bar_outer_margin = 0.0;
     egui::ScrollArea::vertical()
         .id_salt("pine-history-diff")
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .auto_shrink([false, false])
         .show_rows(ui, row_height, window.rows.len(), |ui, range| {
             for at in range {
@@ -315,6 +367,65 @@ fn diff_area(ui: &mut egui::Ui, window: &HistoryWindow, chrome: &Chrome) {
                 });
             }
         });
+    let bar = Rect::from_min_max(
+        pos2(outer.right() - BAR_WIDTH, outer.top()),
+        pos2(outer.right(), outer.bottom()),
+    );
+    paint_marks(ui, bar, &window.marks);
+}
+
+/// The runs of changed rows as `[from, to]` fractions of the whole diff, adjacent rows merged.
+fn marks(rows: &[diff::Row]) -> Vec<Mark> {
+    let mut runs: Vec<(usize, usize, bool, bool)> = Vec::new();
+    for (at, row) in rows.iter().enumerate() {
+        let removed = matches!(row.kind, Kind::Changed | Kind::Removed);
+        let added = matches!(row.kind, Kind::Changed | Kind::Added);
+        if !removed && !added {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(run) if run.1 == at => {
+                run.1 = at + 1;
+                run.2 |= removed;
+                run.3 |= added;
+            }
+            _ => runs.push((at, at + 1, removed, added)),
+        }
+    }
+    let total = rows.len().max(1) as f32;
+    runs.into_iter()
+        .map(|(from, to, removed, added)| Mark {
+            from: from as f32 / total,
+            to: to as f32 / total,
+            removed,
+            added,
+        })
+        .collect()
+}
+
+/// Red for what the older source had, green for what the newer one adds, as on the rows.
+fn paint_marks(ui: &egui::Ui, bar: Rect, marks: &[Mark]) {
+    let painter = ui.painter();
+    for mark in marks {
+        let top = bar.top() + bar.height() * mark.from;
+        let bottom = (bar.top() + bar.height() * mark.to).max(top + 2.0);
+        if mark.removed {
+            let left = bar.left() + 3.0;
+            painter.rect_filled(
+                Rect::from_min_max(pos2(left, top), pos2(left + 3.0, bottom)),
+                1.0,
+                REMOVED,
+            );
+        }
+        if mark.added {
+            let left = bar.left() + 7.0;
+            painter.rect_filled(
+                Rect::from_min_max(pos2(left, top), pos2(left + 3.0, bottom)),
+                1.0,
+                ADDED,
+            );
+        }
+    }
 }
 
 /// The colour of a line the newer source does not keep, as TradingView paints it.
@@ -383,4 +494,35 @@ fn when(created_at: &str) -> String {
                 .to_string()
         })
         .unwrap_or_else(|_| created_at.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(kind: Kind) -> diff::Row {
+        diff::Row {
+            left: None,
+            right: None,
+            kind,
+        }
+    }
+
+    #[test]
+    fn marks_merge_neighbouring_changes() {
+        let rows = [
+            row(Kind::Same),
+            row(Kind::Changed),
+            row(Kind::Removed),
+            row(Kind::Same),
+            row(Kind::Added),
+            row(Kind::Added),
+        ];
+        let marks = marks(&rows);
+        assert_eq!(marks.len(), 2);
+        assert_eq!((marks[0].from, marks[0].to), (1.0 / 6.0, 3.0 / 6.0));
+        assert!(marks[0].removed && marks[0].added);
+        assert_eq!((marks[1].from, marks[1].to), (4.0 / 6.0, 1.0));
+        assert!(!marks[1].removed && marks[1].added);
+    }
 }

@@ -391,14 +391,19 @@ fn diff_area(ui: &mut egui::Ui, window: &mut HistoryWindow, chrome: &Chrome) {
             }
         }
         if let Some(row) = window.jump.take() {
-            // `scroll_to_rect` is what gives the jump egui's smooth animation.
+            // The animated form of `scroll_to_rect`: the default speed reads as a wait on a long
+            // script, so a jump slides about four times faster.
             let pitch = row_height + ui.spacing().item_spacing.y;
             let top = ui.max_rect().top() - range.start as f32 * pitch;
             let rect = Rect::from_min_max(
                 pos2(ui.max_rect().left(), top + row as f32 * pitch),
                 pos2(ui.max_rect().right(), top + (row + 1) as f32 * pitch),
             );
-            ui.scroll_to_rect(rect, Some(Align::Center));
+            ui.scroll_to_rect_animation(
+                rect,
+                Some(Align::Center),
+                egui::style::ScrollAnimation::new(4000.0, egui::Rangef::new(0.05, 0.15)),
+            );
         }
         for at in range {
             let row = window.rows[at];

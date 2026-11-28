@@ -14,6 +14,7 @@ use egui_charts::model::{Bar, Instrument, Quote, SymbolType, Tick, Timeframe, Ti
 use egui_charts::services::{Events, Quotes};
 use mt5_rs::Mt5Client;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -86,25 +87,49 @@ pub struct Connection {
     pipe: Arc<str>,
     /// Broker server time minus UTC, in seconds: MT5 stamps bars and ticks in server time.
     /// Shared, because a terminal that had not synced when this was measured is corrected by the
-    /// live streams once their ticks say what its clock is.
+    /// live streams once their ticks say what its clock is. [`UNMEASURED`] until a live quote
+    /// measures it.
     offset: Arc<AtomicI64>,
+    /// The offset the user pinned, used while no live quote has measured the clock.
+    /// [`UNMEASURED`] leaves the clock to be measured.
+    pinned: Arc<AtomicI64>,
+    /// The offset a live quote measured in an earlier session, kept for a terminal started while
+    /// the market is closed and nothing live is there to measure.
+    remembered: i64,
 }
+
+/// A clock offset no live quote has measured yet.
+const UNMEASURED: i64 = i64::MIN;
 
 impl Connection {
     /// The terminal running on this machine, or `None` when none answers.
     pub fn open() -> Option<Self> {
+        Self::open_with(Arc::new(AtomicI64::new(UNMEASURED)))
+    }
+
+    /// The terminal, with `pinned` as the clock offset to use until a live quote measures it.
+    pub fn open_with(pinned: Arc<AtomicI64>) -> Option<Self> {
         // A diagnostic switch: `TV_NO_MT5=1` runs the app as if no terminal were open.
         if std::env::var_os("TV_NO_MT5").is_some() {
             return None;
         }
         let pipe = discover()?;
-        let offset = clock_offset(&pipe);
-        if offset == 0 {
+        let measured = clock_offset(&pipe);
+        if let Some(offset) = measured {
+            write_offset(&clock_path(), offset);
+        }
+        let remembered = measured.or_else(|| read_offset(&clock_path()));
+        if measured.is_none()
+            && pinned.load(Ordering::Relaxed) == UNMEASURED
+            && remembered.is_none()
+        {
             eprintln!("MT5 clock offset unknown; bar and tick times may be shifted");
         }
         Some(Self {
             pipe: pipe.into(),
-            offset: Arc::new(AtomicI64::new(offset)),
+            offset: Arc::new(AtomicI64::new(measured.unwrap_or(UNMEASURED))),
+            pinned,
+            remembered: remembered.unwrap_or(0),
         })
     }
 
@@ -141,9 +166,18 @@ impl Connection {
         connect(&self.pipe)
     }
 
-    /// Broker server time minus UTC, in seconds.
+    /// Broker server time minus UTC, in seconds: a measured offset, the pinned one while nothing
+    /// live has measured it, the last remembered one after that, and 0 when none is known.
     fn offset(&self) -> i64 {
-        self.offset.load(Ordering::Relaxed)
+        let measured = self.offset.load(Ordering::Relaxed);
+        if measured != UNMEASURED {
+            return measured;
+        }
+        let pinned = self.pinned.load(Ordering::Relaxed);
+        if pinned != UNMEASURED {
+            return pinned;
+        }
+        self.remembered
     }
 
     /// Corrects the offset from a live server-time stamp. A connection opened while the terminal
@@ -152,9 +186,10 @@ impl Connection {
         let Some(offset) = observed_offset(server_ms, Utc::now().timestamp_millis()) else {
             return;
         };
-        if self.offset() != offset {
+        if self.offset.load(Ordering::Relaxed) != offset {
             eprintln!("MT5 clock offset corrected to {offset} s");
             self.offset.store(offset, Ordering::Relaxed);
+            write_offset(&clock_path(), offset);
         }
     }
 
@@ -195,21 +230,37 @@ fn observed_offset(server_ms: i64, now_ms: i64) -> Option<i64> {
         .then(|| rounded_offset((server_ms - now_ms) / 1000))
 }
 
-/// The terminal's clock offset from UTC, measured from its newest live quote, or 0 while the
+/// The terminal's clock offset from UTC, measured from its newest live quote, or `None` while the
 /// market is closed and nothing live is there to compare.
-fn clock_offset(pipe: &str) -> i64 {
-    let Ok(client) = connect(pipe) else {
-        return 0;
-    };
-    let Ok(symbols) = client.symbols_get() else {
-        return 0;
-    };
+fn clock_offset(pipe: &str) -> Option<i64> {
+    let client = connect(pipe).ok()?;
+    let symbols = client.symbols_get().ok()?;
     let now = Utc::now().timestamp();
     let newest = symbols.iter().map(|symbol| symbol.time).max().unwrap_or(0);
-    if newest == 0 || now - newest > LIVE_WINDOW {
-        return 0;
+    (newest != 0 && now - newest <= LIVE_WINDOW).then(|| rounded_offset(newest - now))
+}
+
+/// The file the last measured clock offset is kept in, beside the app's settings.
+fn clock_path() -> PathBuf {
+    crate::deriv_services::default_path().with_file_name("mt5_clock")
+}
+
+/// The clock offset a live quote measured last, or `None` when the file holds no sane offset.
+fn read_offset(path: &Path) -> Option<i64> {
+    let offset = std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse::<i64>()
+        .ok()?;
+    (offset.abs() < 86_400).then_some(offset)
+}
+
+/// Keeps a measured offset for the next start, when the market may be closed.
+fn write_offset(path: &Path, offset: i64) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
     }
-    rounded_offset(newest - now)
+    let _ = std::fs::write(path, offset.to_string());
 }
 
 /// A tick's server time in milliseconds; older builds only fill the second field.
@@ -242,6 +293,8 @@ pub struct Mt5Link {
     /// When the terminal was last looked for, so a missing one is looked for now and then
     /// rather than on every request.
     attempt: Mutex<Option<Instant>>,
+    /// The clock offset the user pinned, shared with every connection this link opens.
+    pinned: Arc<AtomicI64>,
 }
 
 /// How often a missing terminal is looked for again.
@@ -254,10 +307,32 @@ impl Mt5Link {
         if let Some(connection) = &connection {
             symbols.insert(connection.instruments());
         }
+        let pinned = connection.as_ref().map_or_else(
+            || Arc::new(AtomicI64::new(UNMEASURED)),
+            |connection| Arc::clone(&connection.pinned),
+        );
         Self {
             connection: Mutex::new(connection),
             symbols,
             attempt: Mutex::new(None),
+            pinned,
+        }
+    }
+
+    /// Pins the broker clock offset, in seconds, or leaves it to be measured. A live quote still
+    /// wins, so a pinned value only bridges a closed market.
+    pub fn set_clock_offset(&self, seconds: Option<i64>) {
+        let offset = seconds.unwrap_or(UNMEASURED);
+        if self.pinned.swap(offset, Ordering::Relaxed) == offset {
+            return;
+        }
+        // The catalogue's time zones date the candles, so they follow the new offset.
+        let held = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(connection) = held.as_ref() {
+            self.symbols.insert(connection.instruments());
         }
     }
 
@@ -276,7 +351,7 @@ impl Mt5Link {
                 return None;
             }
             *attempt = Some(Instant::now());
-            let connection = Connection::open()?;
+            let connection = Connection::open_with(Arc::clone(&self.pinned))?;
             self.symbols.insert(connection.instruments());
             *held = Some(connection);
         }
@@ -597,7 +672,8 @@ impl Quotes for Mt5Quotes {
 #[cfg(test)]
 mod tests {
     use super::{
-        Connection, Mt5Feed, observed_offset, rounded_offset, tick_anchor, ticker, timeframe_code,
+        Connection, Mt5Feed, UNMEASURED, observed_offset, read_offset, rounded_offset, tick_anchor,
+        ticker, timeframe_code, write_offset,
     };
     use egui_charts::model::Timeframe;
     use std::num::NonZeroU64;
@@ -682,5 +758,39 @@ mod tests {
         assert_eq!(observed_offset(now - 1_000, now), Some(0));
         assert_eq!(observed_offset(now - 86_400_000, now), None);
         assert_eq!(observed_offset(0, now), None);
+    }
+
+    /// A pinned offset dates a closed market's bars, and a live measurement still wins over it.
+    #[test]
+    fn a_pinned_offset_stands_until_a_live_quote_measures_the_clock() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        let pinned = Arc::new(AtomicI64::new(UNMEASURED));
+        let connection = Connection {
+            pipe: "test".into(),
+            offset: Arc::new(AtomicI64::new(UNMEASURED)),
+            pinned: Arc::clone(&pinned),
+            remembered: 3_600,
+        };
+        assert_eq!(connection.offset(), 3_600);
+        pinned.store(7_200, Ordering::Relaxed);
+        assert_eq!(connection.offset(), 7_200);
+        assert_eq!(connection.utc_ms(7_200_000 + 1_000), 1_000);
+        connection.offset.store(10_800, Ordering::Relaxed);
+        assert_eq!(connection.offset(), 10_800);
+        pinned.store(UNMEASURED, Ordering::Relaxed);
+        assert_eq!(connection.offset(), 10_800);
+    }
+
+    /// The remembered offset survives a restart, and an absurd file reads as none.
+    #[test]
+    fn a_remembered_offset_survives_and_an_absurd_one_is_ignored() {
+        let path = std::env::temp_dir().join(format!("mt5-clock-{}", std::process::id()));
+        write_offset(&path, 7_200);
+        assert_eq!(read_offset(&path), Some(7_200));
+        std::fs::write(&path, "999999").unwrap();
+        assert_eq!(read_offset(&path), None);
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -20,6 +20,10 @@ pub struct DataProviders {
     pub binance: bool,
     /// The local MT5 bridge.
     pub mt5: bool,
+    /// The MT5 broker's clock offset from UTC in minutes, or `None` to measure it from live
+    /// quotes. A terminal started while the market is closed has no live quote to measure, and
+    /// its bars would otherwise be stamped hours off.
+    pub mt5_utc_offset_minutes: Option<i32>,
 }
 
 impl Default for DataProviders {
@@ -28,6 +32,7 @@ impl Default for DataProviders {
             deriv: true,
             binance: true,
             mt5: true,
+            mt5_utc_offset_minutes: None,
         }
     }
 }
@@ -539,6 +544,18 @@ mod tests {
             serde_json::to_value(older).unwrap()["cursor_favorites"],
             serde_json::json!([])
         );
+    }
+
+    /// The MT5 clock offset is optional: an older document reads as Auto, and a pinned value
+    /// survives a round trip.
+    #[test]
+    fn an_mt5_clock_offset_is_optional_and_survives_a_round_trip() {
+        let older = UserSettings::from_json(r#"{"version":1}"#).unwrap();
+        assert_eq!(older.data_providers.mt5_utc_offset_minutes, None);
+        let mut settings = UserSettings::default();
+        settings.data_providers.mt5_utc_offset_minutes = Some(120);
+        let read = UserSettings::from_json(&settings.to_json()).unwrap();
+        assert_eq!(read.data_providers.mt5_utc_offset_minutes, Some(120));
     }
 
     #[test]

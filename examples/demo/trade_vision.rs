@@ -121,6 +121,12 @@ fn main() -> eframe::Result {
             if providers_now != data_providers {
                 data_providers = providers_now;
                 providers.set(&data_providers);
+                // A pinned broker clock dates every MT5 bar, so it lands before the reload.
+                catalog.mt5().set_clock_offset(
+                    data_providers
+                        .mt5_utc_offset_minutes
+                        .map(|minutes| i64::from(minutes) * 60),
+                );
                 terminal.reload_feeds();
             }
             // A docked editor takes its width from the window before the terminal draws its

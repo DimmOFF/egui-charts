@@ -228,6 +228,37 @@ impl Terminal {
         checkbox(ui, &mut providers.binance, "Binance");
         ui.add_space(theme.spacing.sm);
         checkbox(ui, &mut providers.mt5, "MT5 Bridge");
+        ui.add_space(theme.spacing.sm);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(l10n::text(ui.ctx(), "Server time"))
+                    .size(theme.text.body)
+                    .color(theme.ui.text),
+            );
+            let mut choice = providers.mt5_utc_offset_minutes;
+            egui::ComboBox::from_id_salt("mt5_server_time")
+                .selected_text(utc_offset_label(choice))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut choice, None, "Auto");
+                    for hours in -12..=14 {
+                        let minutes = hours * 60;
+                        ui.selectable_value(
+                            &mut choice,
+                            Some(minutes),
+                            utc_offset_label(Some(minutes)),
+                        );
+                    }
+                });
+            providers.mt5_utc_offset_minutes = choice;
+        });
+        ui.label(
+            RichText::new(l10n::text(
+                ui.ctx(),
+                "Used until live quotes measure the broker's clock.",
+            ))
+            .size(theme.text.small)
+            .color(theme.ui.text_muted),
+        );
     }
 
     fn preferences_tabs(&mut self, ui: &mut Ui) {
@@ -304,6 +335,15 @@ fn part_label(part: TabTitlePart) -> &'static str {
         TabTitlePart::ChangePercent => "Change %",
         TabTitlePart::LayoutName => "Layout name",
         _ => "Unknown",
+    }
+}
+
+/// An MT5 clock offset in minutes as a UTC label, or `Auto` when it is measured.
+fn utc_offset_label(offset: Option<i32>) -> String {
+    match offset {
+        None => "Auto".to_owned(),
+        Some(0) => "UTC".to_owned(),
+        Some(minutes) => format!("UTC{:+}", minutes / 60),
     }
 }
 

@@ -2516,10 +2516,14 @@ impl<'a> Evaluator<'a> {
         };
         // Without lookahead only a closed bar counts; with it the bar containing the chart
         // time is taken whole as soon as it opens.
+        // On history TradingView reads the pair's bar at the chart bar's own time, so a
+        // same-timeframe request is not one bar behind; only the live bar waits for the pair.
         let seen = if lookahead {
             source
                 .bars
                 .partition_point(|bar| bar.time.timestamp_millis() <= now)
+        } else if timeframe == self.context.timeframe && self.bar + 1 < self.bars.len() {
+            closed_bars(&source.bars, timeframe, now + timeframe.duration_ms())
         } else {
             closed_bars(&source.bars, timeframe, now)
         };
@@ -4633,6 +4637,39 @@ mod tests {
             output.security_requests,
             [("OTHER".to_owned(), egui_charts::model::Timeframe::Min5)]
         );
+    }
+
+    #[test]
+    fn another_symbol_same_timeframe_reads_the_chart_bar() {
+        let program = Parser::parse(
+            "indicator(\"T\")\nother = request.security(\"OTHER\", \"1\", close)\nplot(other)\n",
+        )
+        .unwrap();
+        let context = Context::default();
+        let chart = minute_bars(6);
+        let source = SecurityData {
+            symbol: "OTHER".into(),
+            timeframe: egui_charts::model::Timeframe::Min1,
+            bars: [100.0, 200.0, 300.0, 400.0, 500.0, 600.0]
+                .iter()
+                .enumerate()
+                .map(|(at, close)| {
+                    Bar::new(
+                        Utc.with_ymd_and_hms(2024, 1, 1, 0, at as u32, 0).unwrap(),
+                        *close,
+                        *close,
+                        *close,
+                        *close,
+                        1.0,
+                    )
+                })
+                .collect(),
+        };
+        let output = Evaluator::new(&program, &chart, &context, &HashMap::new(), &[source]).run();
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        // History aligns bar for bar, as TradingView does; only the live last bar holds the
+        // pair's previous closed bar.
+        assert_eq!(output.plots[0].values, [100.0, 200.0, 300.0, 400.0, 500.0, 500.0]);
     }
 
     #[test]

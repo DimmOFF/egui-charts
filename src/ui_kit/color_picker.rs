@@ -137,6 +137,10 @@ pub const COLOR_VARIATIONS: [[Color32; 10]; 6] = [
     ],
 ];
 
+/// The two greys of the transparency checkerboard, light and dark.
+const CHECKER_LIGHT: Color32 = Color32::from_rgb(200, 200, 200);
+const CHECKER_DARK: Color32 = Color32::from_rgb(150, 150, 150);
+
 /// `picked`, at the opacity of `current` unless the custom editor set it or `current` is invisible:
 /// palette swatches are opaque, and a highlighter or fill stays translucent when recoloured.
 pub(crate) fn keep_opacity(picked: Color32, current: Color32, custom: bool) -> Color32 {
@@ -147,6 +151,24 @@ pub(crate) fn keep_opacity(picked: Color32, current: Color32, custom: bool) -> C
         current.a()
     };
     Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// The usual light/dark backing that shows a colour's transparency instead of a flat panel.
+fn paint_checkerboard(painter: &egui::Painter, rect: Rect, rounding: f32) {
+    const CELL: f32 = 4.0;
+    painter.rect_filled(rect, rounding, CHECKER_LIGHT);
+    for row in 0..(rect.height() / CELL).ceil() as i32 {
+        for col in 0..(rect.width() / CELL).ceil() as i32 {
+            if (row + col) % 2 == 0 {
+                let cell = Rect::from_min_size(
+                    rect.min + Vec2::new(col as f32 * CELL, row as f32 * CELL),
+                    Vec2::splat(CELL),
+                )
+                .intersect(rect);
+                painter.rect_filled(cell, 0.0, CHECKER_DARK);
+            }
+        }
+    }
 }
 
 /// A colour well with the picker, bound to `color`. The picker's state lives in the UI data
@@ -345,10 +367,13 @@ impl<'a> ColorPicker<'a> {
             WidgetInfo::labeled(Role::ColorWell, ui.is_enabled(), &translated_label)
         });
 
-        // Draw dark background then blend color on top
-        // This avoids the "checkered pattern" look for semi-transparent colors
+        // The well's backing, with a checkerboard under a translucent colour so its opacity
+        // reads instead of blending into a flat panel.
         ui.painter()
             .rect_filled(btn_rect, ui.active_theme().radius.md, bg_color);
+        if self.state.sel_color.a() < 255 {
+            paint_checkerboard(ui.painter(), btn_rect.shrink(4.0), 2.0);
+        }
 
         // Keep the surface border separate from the colour, including white and black.
         ui.painter()
@@ -560,6 +585,10 @@ impl<'a> ColorPicker<'a> {
 
         // Draw swatch
         let rounding = self.config.swatch_rounding;
+        // A saved colour can be translucent; an opaque one hides the checkers anyway.
+        if color.a() < 255 {
+            paint_checkerboard(ui.painter(), rect, rounding);
+        }
         ui.painter().rect_filled(rect, rounding, color);
 
         if crate::theme::contrast(color, popup_bg) < 1.5 {
@@ -1398,5 +1427,33 @@ pub(crate) mod tests {
         {
             assert!(fills.contains(colour), "{colour:?} is missing");
         }
+    }
+
+    /// A translucent well shows the checkerboard; an opaque one keeps the flat backing.
+    #[test]
+    fn the_colour_well_shows_a_checkerboard_under_a_translucent_colour() {
+        let ctx = Context::default();
+        let mut well = |color: &mut Color32| {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                color_well(ui, Id::new("well"), color);
+            });
+            let fills: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Rect(r) => Some(r.fill),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            fills
+        };
+        let mut translucent = Color32::from_rgba_unmultiplied(255, 0, 0, 64);
+        let fills = well(&mut translucent);
+        assert!(fills.contains(&CHECKER_LIGHT), "{fills:?}");
+        assert!(fills.contains(&CHECKER_DARK), "{fills:?}");
+        let mut opaque = Color32::from_rgb(255, 0, 0);
+        let fills = well(&mut opaque);
+        assert!(!fills.contains(&CHECKER_DARK), "{fills:?}");
     }
 }

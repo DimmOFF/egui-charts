@@ -1017,29 +1017,33 @@ impl WatchlistPanel {
                                 .truncate()
                                 .selectable(false),
                             );
-                            response.context_menu(|ui| {
-                                ui.text_edit_singleline(title)
-                                    .accessible_name(l10n::text(ui.ctx(), "Section name"));
-                                for (down, label, last) in [
-                                    (false, "Move section up", sections.first()),
-                                    (true, "Move section down", sections.last()),
-                                ] {
-                                    if ui
-                                        .add_enabled(
-                                            last != Some(&index),
-                                            egui::Button::new(l10n::text(ui.ctx(), label)),
-                                        )
-                                        .clicked()
-                                    {
-                                        section_move = Some((index, down));
+                            egui::Popup::context_menu(&response)
+                                // A click inside the menu, such as into the rename field, must
+                                // keep it open; only a click elsewhere closes it.
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                .show(|ui| {
+                                    ui.text_edit_singleline(title)
+                                        .accessible_name(l10n::text(ui.ctx(), "Section name"));
+                                    for (down, label, last) in [
+                                        (false, "Move section up", sections.first()),
+                                        (true, "Move section down", sections.last()),
+                                    ] {
+                                        if ui
+                                            .add_enabled(
+                                                last != Some(&index),
+                                                egui::Button::new(l10n::text(ui.ctx(), label)),
+                                            )
+                                            .clicked()
+                                        {
+                                            section_move = Some((index, down));
+                                            ui.close();
+                                        }
+                                    }
+                                    if ui.button(l10n::text(ui.ctx(), "Remove section")).clicked() {
+                                        removed = Some(index);
                                         ui.close();
                                     }
-                                }
-                                if ui.button(l10n::text(ui.ctx(), "Remove section")).clicked() {
-                                    removed = Some(index);
-                                    ui.close();
-                                }
-                            });
+                                });
                         }
                         WatchlistItem::Symbol { symbol, flag } => {
                             let is_selected = selected.as_deref() == Some(symbol.as_str());
@@ -1614,6 +1618,36 @@ mod tests {
         h.state_mut().add_symbol("D");
         press(&mut h, "Main", "Undo");
         assert_eq!(texts(&h), ["A,###Two,C,###One,B,D", "X"]);
+    }
+
+    /// A click into a section's rename field focuses it and keeps the menu open, so the title can
+    /// be typed; a menu that closes on any click swallows the click instead.
+    #[test]
+    fn a_section_renames_in_its_menu_without_closing_it() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let lists = vec![Watchlist::from_text("Main", "A,###One,B")];
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(vec2(300.0, 600.0))
+            .build_ui_state(
+                |ui, panel: &mut WatchlistPanel| {
+                    panel.show(ui);
+                },
+                WatchlistPanel::new(lists),
+            );
+        h.get_by_label("One").click_secondary();
+        h.run();
+        h.get_by_role_and_label(egui::Role::TextInput, "Section name")
+            .click();
+        h.run();
+        let field = h.get_by_role_and_label(egui::Role::TextInput, "Section name");
+        assert!(field.is_focused(), "the field keeps the menu open");
+        field.type_text("!");
+        h.run();
+        let WatchlistItem::Section(title) = &h.state().lists()[0].items[1] else {
+            panic!("the section stays a section");
+        };
+        assert!(title.contains('!') && title.contains("One"), "{title}");
     }
 
     /// Sorting stays inside each section, puts symbols without a value last in both directions

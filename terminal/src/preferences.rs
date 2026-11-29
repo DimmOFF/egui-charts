@@ -29,6 +29,9 @@ const PARTS: [TabTitlePart; 5] = [
     TabTitlePart::LayoutName,
 ];
 
+/// The data providers the settings gate, as their switches and the symbol search name them.
+pub const DATA_PROVIDERS: [&str; 3] = ["Deriv", "Binance", "MT5 Bridge"];
+
 pub(super) struct State {
     pub(super) open: bool,
     pane: Pane,
@@ -223,11 +226,11 @@ impl Terminal {
         );
         ui.add_space(theme.spacing.lg);
         let providers = &mut self.preferences.providers;
-        checkbox(ui, &mut providers.deriv, "Deriv");
+        checkbox(ui, &mut providers.deriv, DATA_PROVIDERS[0]);
         ui.add_space(theme.spacing.sm);
-        checkbox(ui, &mut providers.binance, "Binance");
+        checkbox(ui, &mut providers.binance, DATA_PROVIDERS[1]);
         ui.add_space(theme.spacing.sm);
-        checkbox(ui, &mut providers.mt5, "MT5 Bridge");
+        checkbox(ui, &mut providers.mt5, DATA_PROVIDERS[2]);
         ui.add_space(theme.spacing.sm);
         ui.horizontal(|ui| {
             ui.label(

@@ -47,6 +47,7 @@ mod trading;
 
 pub use action::Action;
 pub use panels::MarketPanels;
+pub use preferences::DATA_PROVIDERS;
 pub use services::{ExportContents, ExportFile};
 
 use egui_charts::data::Datafeed;

@@ -564,6 +564,9 @@ impl SymbolSearchDialog {
                     self.category.0,
                     self.config.max_results,
                 );
+                // The tabs and the results take a thin bar in its own column, so neither covers
+                // the pills nor the rows.
+                crate::styles::menu_scroll_bar(ui);
                 ui.horizontal(|ui| {
                     let source_width = if sources.is_empty() {
                         0.0
@@ -633,8 +636,8 @@ impl SymbolSearchDialog {
                                     as fn(&Instrument) -> Option<&String>,
                             ),
                             (
-                                "Source",
-                                "All sources",
+                                "Provider",
+                                "All providers",
                                 &mut self.search.data_source,
                                 &self.data_sources,
                                 (|s: &Instrument| s.source.as_ref())
@@ -1382,7 +1385,7 @@ mod tests {
             for (menu, value) in [
                 ("All countries", "GB"),
                 ("All sectors", "Energy"),
-                ("All sources", "Other"),
+                ("All providers", "Other"),
             ] {
                 for (labels, expected) in [
                     ([menu, value], &["AWAY"][..]),
@@ -1477,6 +1480,43 @@ mod tests {
                     .collect::<Vec<_>>(),
                 expected,
                 "{query:?} / {category:?} / {exchange:?}"
+            );
+        }
+    }
+
+    /// The provider filter narrows the catalog to one data provider, independently of the venue.
+    #[test]
+    fn provider_filter_narrows_the_local_catalog() {
+        let symbols: Vec<_> = [
+            ("BTCUSDT", "Binance"),
+            ("R_100", "Deriv"),
+            ("EURUSD", "MT5 Bridge"),
+        ]
+        .into_iter()
+        .map(|(symbol, source)| Instrument::new(symbol).with_source(source))
+        .collect();
+        for (provider, expected) in [
+            (None, vec!["BTCUSDT", "R_100", "EURUSD"]),
+            (Some("Binance"), vec!["BTCUSDT"]),
+            (Some("Deriv"), vec!["R_100"]),
+            (Some("MT5 Bridge"), vec!["EURUSD"]),
+        ] {
+            let mut dialog = SymbolSearchDialog::new();
+            dialog.set_data_sources(vec![
+                "Binance".into(),
+                "Deriv".into(),
+                "MT5 Bridge".into(),
+            ]);
+            dialog.set_source_filter(provider.map(str::to_owned));
+            dialog.update_filtered_symbols(&symbols);
+            assert_eq!(
+                dialog
+                    .filtered_symbols
+                    .iter()
+                    .map(|s| s.symbol.as_str())
+                    .collect::<Vec<_>>(),
+                expected,
+                "{provider:?}"
             );
         }
     }

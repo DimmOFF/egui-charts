@@ -8,6 +8,7 @@ use std::time::Duration;
 use egui_charts::data::Reply;
 use egui_charts::model::{Instrument, SymbolType};
 use egui_charts::services::{SymbolQuery, SymbolSearch};
+use egui_charts_terminal::DATA_PROVIDERS;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -316,6 +317,7 @@ fn deriv_instrument(row: &serde_json::Value) -> Option<Instrument> {
         Instrument::new(symbol)
             .with_description(name)
             .with_exchange("Deriv")
+            .with_source(DATA_PROVIDERS[0])
             .with_symbol_type(kind),
     )
 }
@@ -354,6 +356,7 @@ fn binance_instruments() -> Result<Vec<Instrument>, String> {
             Instrument::new(pair.symbol)
                 .with_description(format!("{} / {}", pair.base, pair.quote))
                 .with_exchange("Binance")
+                .with_source(DATA_PROVIDERS[1])
                 .with_symbol_type(SymbolType::Crypto)
         })
         .collect())
@@ -392,6 +395,7 @@ fn binance_futures_instruments() -> Result<Vec<Instrument>, String> {
             Instrument::new(format!("{}{FUTURES_SUFFIX}", pair.symbol))
                 .with_description(format!("{} / {} Perpetual", pair.base, pair.quote))
                 .with_exchange("Binance Futures")
+                .with_source(DATA_PROVIDERS[1])
                 .with_symbol_type(SymbolType::Crypto)
         })
         .collect())

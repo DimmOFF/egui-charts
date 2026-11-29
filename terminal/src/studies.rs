@@ -139,6 +139,10 @@ impl Terminal {
         state
             .symbol_search
             .set_recents_shown(!state.hide_symbol_recents);
+        // The search filters by the providers the settings gate.
+        state
+            .symbol_search
+            .set_data_sources(super::preferences::DATA_PROVIDERS.map(str::to_owned).to_vec());
         if let Some(storage) = &self.services.storage {
             state.settings_dialog.templates.set_storage(storage.clone());
             state.indicator_settings.set_storage(storage.clone());

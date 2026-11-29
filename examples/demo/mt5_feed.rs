@@ -12,6 +12,7 @@ use egui_charts::data::{
 };
 use egui_charts::model::{Bar, Instrument, Quote, SymbolType, Tick, Timeframe, TimezoneId};
 use egui_charts::services::{Events, Quotes};
+use egui_charts_terminal::DATA_PROVIDERS;
 use mt5_rs::Mt5Client;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -150,6 +151,7 @@ impl Connection {
                     Instrument::new(&symbol.name)
                         .with_description(&symbol.description)
                         .with_exchange("MT5")
+                        .with_source(DATA_PROVIDERS[2])
                         .with_symbol_type(symbol_type(&symbol.path))
                         .with_time_zone(venue.clone())
                 })
@@ -462,6 +464,7 @@ impl Datafeed for Mt5Feed {
         let instrument = self.mt5.symbols().get(&name).unwrap_or_else(|| {
             Instrument::new(&name)
                 .with_exchange("MT5")
+                .with_source(DATA_PROVIDERS[2])
                 .with_symbol_type(SymbolType::Forex)
         });
         reply.send(Ok(instrument));

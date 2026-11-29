@@ -22,6 +22,32 @@ fn text_offset(anchor: TextAnchor, size: egui::Vec2) -> egui::Vec2 {
 }
 
 impl Drawing {
+    /// The box the label's text covers, estimated from its font size and lines: the hit test
+    /// runs without fonts, and the text is at least as wide as its longest line.
+    pub(crate) fn text_bounds(&self) -> Option<egui::Rect> {
+        let text = self.text.as_deref()?;
+        let &pos = self.points.first()?;
+        let size = self.font_size.max(1.0);
+        let widest = text
+            .split('\n')
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(0) as f32
+            * size
+            * 0.62;
+        let width = if self.text_wrap {
+            widest.min(self.text_wrap_width)
+        } else {
+            widest
+        };
+        let height = text.split('\n').count() as f32 * size * 1.35;
+        let size = egui::vec2(width, height);
+        Some(egui::Rect::from_min_size(
+            pos + text_offset(self.text_anchor, size),
+            size,
+        ))
+    }
+
     /// Renders Text and Anchored text with its box on the first anchor as
     /// [`text_anchor`](Drawing::text_anchor) places it, surrounded by a background and border when
     /// enabled. Anchored text differs only in how its anchor follows the pane

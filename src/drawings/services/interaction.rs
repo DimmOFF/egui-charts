@@ -181,6 +181,17 @@ impl DrawingInteraction {
                 continue;
             }
 
+            // A label is hit over its text, not only at the point it hangs from.
+            if matches!(
+                drawing.tool_type,
+                DrawingToolType::TextLabel | DrawingToolType::AnchoredText
+            ) && drawing
+                .text_bounds()
+                .is_some_and(|bounds| bounds.expand(hit_distance).contains(point))
+            {
+                return Some(drawing.id);
+            }
+
             match drawing.tool_type {
                 DrawingToolType::HorizontalLine => {
                     if !drawing.points.is_empty()

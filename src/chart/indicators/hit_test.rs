@@ -55,6 +55,16 @@ where
         });
     }
 
+    // A study's own lines and labels are hit whatever its plots show: Pine hides helper plots
+    // with `display=display.none` while its drawings stay on the chart.
+    #[cfg(feature = "drawings")]
+    if let Some(bar_idx) = hit_test_study_drawings(click_pos, indicator, coords, &price_to_y) {
+        return Some(IndicatorHitResult {
+            indicator_idx,
+            bar_idx,
+        });
+    }
+
     let line_count = indicator.line_count();
 
     // Test each line of the indicator
@@ -94,14 +104,6 @@ fn hit_test_indicator_line<F>(
 where
     F: Fn(f64) -> f32,
 {
-    #[cfg(feature = "drawings")]
-    if !indicator.drawings().is_empty() {
-        let drawings =
-            crate::chart::indicators::plots::mapped_drawings(indicator, coords, value_to_y);
-        return crate::drawings::services::DrawingInteraction::new()
-            .hit_test(click_pos, &drawings, "")
-            .map(|_| coords.x_to_idx(click_pos.x));
-    }
     let mut plot = indicator.plot_style(line_idx);
     let bar_spacing = coords.bar_spacing_for_width();
     if !indicator.candles().is_empty() {
@@ -236,6 +238,26 @@ where
     None
 }
 
+/// Test the lines and labels a study draws itself, on the chart or in its pane.
+#[cfg(feature = "drawings")]
+fn hit_test_study_drawings<F>(
+    click_pos: Pos2,
+    indicator: &dyn Indicator,
+    coords: &ChartMapping,
+    value_to_y: F,
+) -> Option<usize>
+where
+    F: Fn(f64) -> f32,
+{
+    if indicator.drawings().is_empty() {
+        return None;
+    }
+    let drawings = super::plots::mapped_drawings(indicator, coords, value_to_y);
+    crate::drawings::services::DrawingInteraction::new()
+        .hit_test(click_pos, &drawings, "")
+        .map(|_| coords.x_to_idx(click_pos.x))
+}
+
 /// Hit test a pane indicator (RSI, MACD, etc.)
 ///
 /// Returns the hit result if the click position is on or near the indicator line
@@ -277,6 +299,14 @@ pub fn hit_test_pane_indicator(
 
     let value_to_y = |value| coords.price_to_y(value);
 
+    #[cfg(feature = "drawings")]
+    if let Some(bar_idx) = hit_test_study_drawings(click_pos, indicator, coords, &value_to_y) {
+        return Some(IndicatorHitResult {
+            indicator_idx,
+            bar_idx,
+        });
+    }
+
     // Test each line of the indicator
     for line_idx in 0..line_count {
         if !indicator.plot_style(line_idx).visible {
@@ -306,6 +336,101 @@ mod tests {
     use super::*;
     use crate::scales::{PriceMap, PriceRange, PriceTransform};
     use crate::studies::{ConfiguredStudy, CustomIndicator, IndicatorValue, PlotType};
+
+    /// A study that hides its plots, as Pine's `display=display.none` does, still has its lines
+    /// and labels hit: CISD draws them and plots nothing visible.
+    #[cfg(feature = "drawings")]
+    #[test]
+    fn hidden_plots_keep_their_study_lines_and_labels_hit() {
+        use crate::drawings::{ChartPoint, Drawing, DrawingToolType, TextAnchor};
+        use crate::studies::IndicatorValues;
+
+        struct Hidden {
+            values: IndicatorValues,
+            drawings: Vec<Drawing>,
+        }
+
+        impl crate::studies::Indicator for Hidden {
+            fn name(&self) -> &str {
+                "Hidden"
+            }
+
+            fn calculate(&mut self, _: &[crate::model::Bar]) {}
+
+            fn values(&self) -> &IndicatorValues {
+                &self.values
+            }
+
+            fn colors(&self) -> Vec<egui::Color32> {
+                Vec::new()
+            }
+
+            fn set_colors(&mut self, _: Vec<egui::Color32>) {}
+
+            fn set_visible(&mut self, _: bool) {}
+
+            fn is_overlay(&self) -> bool {
+                true
+            }
+
+            fn clone_box(&self) -> Box<dyn crate::studies::Indicator> {
+                Box::new(Self {
+                    values: self.values.clone(),
+                    drawings: self.drawings.clone(),
+                })
+            }
+
+            fn plot_style(&self, _: usize) -> crate::studies::PlotStyle {
+                crate::studies::PlotStyle {
+                    color: egui::Color32::WHITE,
+                    width: 1.0,
+                    pattern: crate::model::LineStyle::Solid,
+                    plot_type: crate::studies::PlotType::Line,
+                    visible: false,
+                }
+            }
+
+            fn drawings(&self) -> &[Drawing] {
+                &self.drawings
+            }
+
+            fn keeps_drawing_style(&self) -> bool {
+                true
+            }
+        }
+
+        let rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(600.0, 200.0));
+        let price = PriceMap::new(
+            PriceTransform::default(),
+            PriceRange::new(0.0, 100.0),
+            0.0,
+            100.0,
+            false,
+        );
+        let coords = ChartMapping::new(rect, 50.0, 0, 11, 0.0, price);
+        let value_to_y = |value: f64| 100.0 - value as f32;
+        let mut line = Drawing::new(0, DrawingToolType::TrendLine);
+        line.chart_points = vec![ChartPoint::new(0.0, 20.0), ChartPoint::new(10.0, 20.0)];
+        line.completed = true;
+        let mut label = Drawing::new(0, DrawingToolType::TextLabel);
+        label.chart_points = vec![ChartPoint::new(10.0, 60.0)];
+        label.completed = true;
+        label.text = Some("CISD".into());
+        label.font_size = 12.0;
+        label.text_anchor = TextAnchor::Centered;
+        let study = Hidden {
+            values: IndicatorValues::new(),
+            drawings: vec![line, label],
+        };
+        let hit = |pos: Pos2| {
+            hit_test_indicator(pos, &study, 0, 0..12, &coords, value_to_y).map(|hit| hit.bar_idx)
+        };
+        let on_line = Pos2::new(coords.idx_to_x(5), value_to_y(20.0));
+        assert_eq!(hit(on_line), Some(coords.x_to_idx(on_line.x)));
+        let on_label = Pos2::new(coords.idx_to_x(10) - 10.0, value_to_y(60.0) + 4.0);
+        assert!(hit(on_label).is_some(), "the label's text is not hit");
+        assert!(hit(Pos2::new(rect.center().x, 5.0)).is_none());
+    }
 
     #[test]
     fn selection_follows_plot_geometry_in_overlays_and_panes() {

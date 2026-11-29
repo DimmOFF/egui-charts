@@ -2212,3 +2212,55 @@ fn an_overlay_study_line_points_selects_and_opens_settings() {
     }
     assert_eq!(chart.take_indicator_settings_request(), Some(study));
 }
+
+/// A study's table takes the pointing hand, a click selects the study and a double click opens
+/// its settings, as its lines do.
+#[cfg(feature = "studies")]
+#[test]
+fn a_study_table_points_selects_and_opens_settings() {
+    use crate::widget::ChartElementId;
+    let ctx = egui::Context::default();
+    let mut chart = chart(&[100.0, 105.0], &[110.0, 115.0]);
+    chart.set_size(Some(egui::Vec2::new(800.0, 600.0)));
+    let study = chart.add_indicator(Box::new(crate::studies::KeyLevels::default()));
+    // The table's rectangle comes from the frame that painted it.
+    frame(&ctx, &mut chart, 0.0, vec![]);
+    frame(&ctx, &mut chart, 0.1, vec![]);
+    let painted = shapes(&ctx, &mut chart, 0.2, vec![]);
+    let pos = painted
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == "Key levels" => {
+                Some(text.pos + text.galley.size() / 2.0)
+            }
+            _ => None,
+        })
+        .expect("the table's title");
+    let pointer = |chart: &mut crate::widget::Chart, pressed: Option<bool>| {
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let time = ctx.input(|input| input.time) + 0.1;
+        frame(&ctx, chart, time, events)
+    };
+    assert_eq!(pointer(&mut chart, None), egui::CursorIcon::PointingHand);
+    for pressed in [Some(true), Some(false)] {
+        pointer(&mut chart, pressed);
+    }
+    assert_eq!(
+        chart.selected_element(),
+        Some(ChartElementId::Indicator(study))
+    );
+    // Past the double-click window, a fresh pair of clicks opens the settings.
+    frame(&ctx, &mut chart, 1.0, vec![egui::Event::PointerGone]);
+    for pressed in [None, Some(true), Some(false), Some(true), Some(false), None] {
+        pointer(&mut chart, pressed);
+    }
+    assert_eq!(chart.take_indicator_settings_request(), Some(study));
+}

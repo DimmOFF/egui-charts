@@ -229,6 +229,9 @@ impl Chart {
         self.host_events.primitive_hit = None;
         self.readout_index = None;
         self.cover_annotation_hit();
+        // The tables of the last frame are what the pointer hits before this frame paints its own.
+        std::mem::swap(&mut self.study_table_rects, &mut self.painted_table_rects);
+        self.painted_table_rects.clear();
         self.apply_config_scale_mode();
         #[cfg(feature = "studies")]
         self.sync_volume_study(ui.ctx());
@@ -2072,14 +2075,22 @@ impl Chart {
             }
         });
         let element_at = |pos: Pos2| {
-            renderer_hit
-                .as_ref()
-                .filter(|_| Some(pos) == pointer)
-                .and_then(|hit| match hit.target {
-                    super::PointerTarget::Element(id) => {
-                        Some((id, coords.x_to_idx(pos.x).min(last_bar)))
-                    }
-                    _ => None,
+            // A study's table paints over everything else in the pane, so it hits first.
+            self.study_table_rects
+                .iter()
+                .rev()
+                .find(|(_, rect)| rect.contains(pos))
+                .map(|(id, _)| (*id, coords.x_to_idx(pos.x).min(last_bar)))
+                .or_else(|| {
+                    renderer_hit
+                        .as_ref()
+                        .filter(|_| Some(pos) == pointer)
+                        .and_then(|hit| match hit.target {
+                            super::PointerTarget::Element(id) => {
+                                Some((id, coords.x_to_idx(pos.x).min(last_bar)))
+                            }
+                            _ => None,
+                        })
                 })
                 .or_else(|| builtin_at(pos))
         };
@@ -3327,14 +3338,22 @@ impl Chart {
             }
         }
         let mut tables = crate::studies::table::TableStack::default();
+        let mut table_rects = Vec::new();
         for (id, study) in self
             .study_ids
             .iter()
             .zip(self.rendered_studies().indicators())
             .filter(|(id, study)| study.is_visible() && self.series_pane(**id) == Some(main_pane))
         {
-            tables.paint(ui, price_rect, &study.tables(), id);
+            table_rects.extend(
+                tables
+                    .paint(ui, price_rect, &study.tables(), id)
+                    .into_iter()
+                    .filter(egui::Rect::is_positive)
+                    .map(|rect| (super::ChartElementId::Indicator(*id), rect)),
+            );
         }
+        self.painted_table_rects.extend(table_rects);
         let hover_pos = if touch_readout.touch_input
             && self.chart_options.tooltip.enabled
             && self.chart_options.tooltip.on_long_press

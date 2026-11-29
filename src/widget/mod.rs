@@ -529,6 +529,10 @@ pub struct Chart {
     /// pane indicators. Populated by click hit testing during rendering and
     /// readable by host apps via [`Chart::selected_element`].
     pub(crate) selection: SelectionState,
+    /// Study table rectangles painted last frame, which hit as their study's element.
+    study_table_rects: Vec<(ChartElementId, egui::Rect)>,
+    /// Study table rectangles painted this frame, moved into `study_table_rects` next frame.
+    painted_table_rects: Vec<(ChartElementId, egui::Rect)>,
     /// Right-click hit result captured during the last frame, drained by the
     /// host via [`Chart::take_right_click`] (or by `ChartMenus` with the `ui`
     /// feature). Holds no UI types so the core widget builds without the `ui`

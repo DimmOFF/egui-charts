@@ -1146,12 +1146,23 @@ impl Chart {
                     });
 
                     let study_at = |pos| {
-                        renderer_hit
-                            .as_ref()
-                            .filter(|_| Some(pos) == pointer)
-                            .and_then(|hit| match hit.target {
-                                crate::widget::PointerTarget::Element(id) => Some(id),
-                                _ => None,
+                        // A study's table paints over everything else in the pane, so it hits first.
+                        self.study_table_rects
+                            .iter()
+                            .rev()
+                            .find(|(id, rect)| {
+                                rect.contains(pos)
+                                    && matches!(id, ChartElementId::Indicator(study) if members.contains(study))
+                            })
+                            .map(|(id, _)| *id)
+                            .or_else(|| {
+                                renderer_hit
+                                    .as_ref()
+                                    .filter(|_| Some(pos) == pointer)
+                                    .and_then(|hit| match hit.target {
+                                        crate::widget::PointerTarget::Element(id) => Some(id),
+                                        _ => None,
+                                    })
                             })
                             .or_else(|| builtin_at(pos))
                     };
@@ -1592,14 +1603,22 @@ impl Chart {
             }
             if !collapsed {
                 let mut tables = crate::studies::table::TableStack::default();
+                let mut table_rects = Vec::new();
                 for id in &members {
                     if let Some(idx) = self.study_ids.iter().position(|study| study == id) {
                         let study = &studies.indicators()[idx];
                         if study.is_visible() {
-                            tables.paint(ui, pane_plot, &study.tables(), (pane_id, id));
+                            table_rects.extend(
+                                tables
+                                    .paint(ui, pane_plot, &study.tables(), (pane_id, id))
+                                    .into_iter()
+                                    .filter(egui::Rect::is_positive)
+                                    .map(|rect| (ChartElementId::Indicator(*id), rect)),
+                            );
                         }
                     }
                 }
+                self.painted_table_rects.extend(table_rects);
             }
         }
         let drawn: Vec<_> = panes

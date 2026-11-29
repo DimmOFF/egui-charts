@@ -272,6 +272,8 @@ impl Chart {
             quantity_clicked: None,
             // Selection (Widget API)
             selection: SelectionState::new(),
+            study_table_rects: Vec::new(),
+            painted_table_rects: Vec::new(),
             right_click: None,
             menu_open: false,
             size: None,

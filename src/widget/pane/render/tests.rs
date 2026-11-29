@@ -1674,6 +1674,40 @@ fn a_study_element_points_frames_and_opens_settings() {
     );
 }
 
+/// A table in a pane takes the pointing hand, and a click selects its study.
+#[test]
+fn a_pane_table_points_and_selects_its_study() {
+    use crate::widget::ChartElementId;
+    let ctx = Context::default();
+    let mut chart = chart(&[100.0, 105.0], &[110.0, 115.0]);
+    chart.set_size(Some(Vec2::new(800.0, 600.0)));
+    chart.add_indicator(Box::new(crate::studies::TechnicalRatings::default()));
+    // The table's rectangle comes from the frame that painted it.
+    crate::widget::test_frames::frame(&ctx, &mut chart, 0.0, vec![]);
+    crate::widget::test_frames::frame(&ctx, &mut chart, 0.1, vec![]);
+    let painted = crate::widget::test_frames::shapes(&ctx, &mut chart, 0.2, vec![]);
+    let pos = painted
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "Coverage" => {
+                Some(text.pos + text.galley.size() / 2.0)
+            }
+            _ => None,
+        })
+        .expect("the table's heading");
+    let pane = chart.get_rendered_indicator_panes()[0].clone();
+    let study = chart.study_ids[pane.indicator_idx];
+    assert_eq!(
+        pointer(&ctx, &mut chart, pos, None),
+        egui::CursorIcon::PointingHand
+    );
+    click(&ctx, &mut chart, pos);
+    assert_eq!(
+        chart.selected_element(),
+        Some(ChartElementId::Indicator(study))
+    );
+}
+
 /// A double click opens the settings of the study whose pane was clicked, not of the last pane.
 #[test]
 fn a_double_click_opens_the_settings_of_the_clicked_pane() {

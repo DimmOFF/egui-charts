@@ -460,9 +460,11 @@ fn pane_separators_resize_neighbors_and_maximize_restores_the_layout() {
         for (restored, resized) in chart.get_rendered_indicator_panes().iter().zip(&resized) {
             assert_eq!(restored.panel_rect, resized.panel_rect);
         }
-        // Double-clicking a pane maximizes it and again restores it, without opening settings.
-        let inside = resized[0].chart_rect.center();
+        // Double-clicking an empty spot in a pane maximizes it and again restores it, without
+        // opening settings. A double click on the study's line opens its settings instead.
         for maximized in [true, false] {
+            let pane = chart.get_rendered_indicator_panes()[0].chart_rect;
+            let inside = Pos2::new(pane.center().x, pane.top() + 40.0);
             for pressed in [None, Some(true), Some(false), Some(true), Some(false), None] {
                 pointer(&ctx, &mut chart, inside, pressed);
             }
@@ -1605,4 +1607,100 @@ fn study_tables_sit_in_their_own_pane() {
         .expect("table painted");
     let pane = chart.get_rendered_indicator_panes()[0].chart_rect;
     assert!(pane.contains(heading), "{heading:?} outside {pane:?}");
+}
+
+/// A study's line takes the pointing hand, a click frames its legend row and a double click
+/// opens its settings instead of maximizing the pane.
+#[test]
+fn a_study_element_points_frames_and_opens_settings() {
+    use crate::widget::ChartElementId;
+    let theme = crate::theme::Theme::dark();
+    let ctx = Context::default();
+    crate::theme::apply_to_egui(&ctx, &theme);
+    let mut chart = chart(&[100.0, 105.0], &[110.0, 115.0]);
+    chart.set_size(Some(Vec2::new(800.0, 600.0)));
+    chart.add_indicator(Box::new(RSI::new(14)));
+    crate::widget::test_frames::frame(&ctx, &mut chart, 0.0, vec![]);
+    crate::widget::test_frames::frame(&ctx, &mut chart, 0.1, vec![]);
+    let pane = chart.get_rendered_indicator_panes()[0].clone();
+    let study = chart.study_ids[pane.indicator_idx];
+    let bar = pane.mapping.x_to_idx(pane.chart_rect.center().x);
+    let value = chart
+        .indicators()
+        .find(|(id, _)| *id == study)
+        .and_then(|(_, study)| study.plot_value(0, bar))
+        .expect("RSI value");
+    let pos = Pos2::new(pane.mapping.idx_to_x(bar), pane.mapping.price_to_y(value));
+    assert_eq!(
+        pointer(&ctx, &mut chart, pos, None),
+        egui::CursorIcon::PointingHand
+    );
+    click(&ctx, &mut chart, pos);
+    assert_eq!(
+        chart.selected_element(),
+        Some(ChartElementId::Indicator(study))
+    );
+    // With the pointer away the frame stays, as the selection does.
+    let painted = crate::widget::test_frames::shapes(
+        &ctx,
+        &mut chart,
+        1.0,
+        vec![Event::PointerGone],
+    );
+    let name = painted
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with("RSI") => {
+                Some(Rect::from_min_size(text.pos, text.galley.size()))
+            }
+            _ => None,
+        })
+        .expect("study legend");
+    assert!(
+        painted.iter().any(|shape| matches!(shape,
+            egui::Shape::Rect(rect) if rect.stroke.color == theme.ui.accent
+                && rect.stroke.width == 1.0 && rect.rect.contains_rect(name)
+        )),
+        "the selected study's legend row is not framed"
+    );
+    for pressed in [None, Some(true), Some(false), Some(true), Some(false), None] {
+        pointer(&ctx, &mut chart, pos, pressed);
+    }
+    assert_eq!(chart.take_indicator_settings_request(), Some(study));
+    assert_eq!(
+        chart.get_rendered_indicator_panes().len(),
+        1,
+        "a double click on the line must not maximize the pane"
+    );
+}
+
+/// A double click opens the settings of the study whose pane was clicked, not of the last pane.
+#[test]
+fn a_double_click_opens_the_settings_of_the_clicked_pane() {
+    let ctx = Context::default();
+    let mut chart = chart(&[100.0, 105.0], &[110.0, 115.0]);
+    chart.set_size(Some(Vec2::new(800.0, 600.0)));
+    chart.add_indicator(Box::new(RSI::new(7)));
+    chart.add_indicator(Box::new(MACD::new(12, 26, 9)));
+    crate::widget::test_frames::frame(&ctx, &mut chart, 0.0, vec![]);
+    crate::widget::test_frames::frame(&ctx, &mut chart, 0.1, vec![]);
+    assert_eq!(chart.get_rendered_indicator_panes().len(), 2);
+    let pane = chart.get_rendered_indicator_panes()[0].clone();
+    let study = chart.study_ids[pane.indicator_idx];
+    let bar = pane.mapping.x_to_idx(pane.chart_rect.center().x);
+    let value = chart
+        .indicators()
+        .find(|(id, _)| *id == study)
+        .and_then(|(_, study)| study.plot_value(0, bar))
+        .expect("RSI value");
+    let pos = Pos2::new(pane.mapping.idx_to_x(bar), pane.mapping.price_to_y(value));
+    for pressed in [None, Some(true), Some(false), Some(true), Some(false), None] {
+        pointer(&ctx, &mut chart, pos, pressed);
+    }
+    assert_eq!(chart.take_indicator_settings_request(), Some(study));
+    assert_eq!(
+        chart.get_rendered_indicator_panes().len(),
+        2,
+        "a double click on the line must not maximize either pane"
+    );
 }

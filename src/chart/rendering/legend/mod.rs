@@ -130,6 +130,8 @@ pub struct Legend<'a> {
     pub statuses: &'a [LegendStatus<'a>],
     /// Studies on the chart. Overlay studies retain a row while hidden so they can be shown again.
     pub studies: &'a [Box<dyn Indicator>],
+    /// Index into `studies` of the study whose element is selected, whose row is framed.
+    pub selected_study: Option<usize>,
     /// Display inputs supplied by the host, in `studies` order. Missing entries are omitted.
     pub study_inputs: &'a [&'a str],
     /// Global index of `bar` in each study's values.
@@ -203,6 +205,7 @@ impl<'a> Legend<'a> {
             replaying: false,
             statuses: &[],
             studies: &[],
+            selected_study: None,
             study_inputs: &[],
             bar_index: 0,
             show_volume: true,
@@ -893,6 +896,15 @@ impl<'a> Legend<'a> {
                     id.with(("study", index)),
                     study.as_ref(),
                 );
+                // A selected study keeps its name framed, as TradingView does.
+                if self.selected_study == Some(index) {
+                    ui.painter().rect_stroke(
+                        row.union(controls.expand2(Vec2::new(0.0, 2.0))),
+                        theme.radius.sm,
+                        Stroke::new(1.0, theme.ui.accent),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 for (response, intent) in responses.iter().zip([
                     StudyAction::ToggleVisibility(index),
                     StudyAction::Settings(index),
@@ -2151,6 +2163,67 @@ mod layout_tests {
                     "no row meets at the tint's edge: {plain:?} {tinted:?}"
                 );
             }
+        }
+    }
+
+    /// A selected study keeps its legend row framed without the pointer on it.
+    #[cfg(feature = "studies")]
+    #[test]
+    fn a_selected_study_frames_its_legend_row() {
+        use crate::chart::rendering::Legend;
+        use crate::studies::{CustomIndicator, IndicatorValue};
+        use chrono::TimeZone;
+        use egui::Shape;
+        for theme in [crate::theme::Theme::light(), crate::theme::Theme::dark()] {
+            let ctx = egui::Context::default();
+            crate::theme::apply_to_egui(&ctx, &theme);
+            let mut study =
+                CustomIndicator::new("Framed study", |_| vec![IndicatorValue::Single(1.0)])
+                    .with_overlay(true);
+            crate::studies::Indicator::calculate(&mut study, &[]);
+            let studies: Vec<Box<dyn crate::studies::Indicator>> = vec![Box::new(study)];
+            let bar = Bar::new(chrono::Utc.timestamp_opt(0, 0).unwrap(), 1.0, 1.0, 1.0, 1.0, 1.0);
+            let run = |selected: bool| {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let mut legend = Legend::new("SAMPLE", "1m", &bar);
+                    legend.studies = &studies;
+                    legend.selected_study = selected.then_some(0);
+                    legend.show(
+                        ui,
+                        Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0)),
+                    );
+                });
+                let shapes: Vec<_> = output.shapes.iter().map(|s| s.shape.clone()).collect();
+                output.drop_without_applying_deltas();
+                shapes
+            };
+            let framed = run(true);
+            let name = framed
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Text(text) if text.galley.text().starts_with("Framed study") => {
+                        Some(Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                })
+                .expect("study row");
+            assert!(
+                framed.iter().any(|shape| matches!(shape,
+                    Shape::Rect(rect) if rect.stroke.color == theme.ui.accent
+                        && rect.stroke.width == 1.0 && rect.rect.contains_rect(name)
+                )),
+                "the selected study's legend row is not framed (dark: {})",
+                theme.dark
+            );
+            let idle = run(false);
+            assert!(
+                !idle.iter().any(|shape| matches!(shape,
+                    Shape::Rect(rect) if rect.stroke.color == theme.ui.accent
+                        && rect.stroke.width == 1.0
+                )),
+                "an unselected study's row is framed (dark: {})",
+                theme.dark
+            );
         }
     }
 }

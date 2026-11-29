@@ -2162,3 +2162,53 @@ fn study_legend_hides_its_inputs_with_its_values() {
         "{texts:?}"
     );
 }
+
+/// An overlay study's line takes the pointing hand, a click selects it and a double click opens
+/// its settings.
+#[cfg(feature = "studies")]
+#[test]
+fn an_overlay_study_line_points_selects_and_opens_settings() {
+    use crate::studies::SMA;
+    use crate::widget::ChartElementId;
+    let ctx = egui::Context::default();
+    let mut chart = chart(&[100.0, 105.0], &[110.0, 115.0]);
+    chart.set_size(Some(egui::Vec2::new(800.0, 600.0)));
+    let study = chart.add_indicator(Box::new(SMA::new(3)));
+    frame(&ctx, &mut chart, 0.0, vec![]);
+    frame(&ctx, &mut chart, 0.1, vec![]);
+    let mapping = chart.get_chart_mapping();
+    let bar = mapping.x_to_idx(mapping.rect.center().x);
+    let value = chart
+        .indicators()
+        .find(|(id, _)| *id == study)
+        .and_then(|(_, study)| study.plot_value(0, bar))
+        .expect("SMA value");
+    let pos = Pos2::new(mapping.idx_to_x(bar), mapping.price_to_y(value));
+    let pointer = |chart: &mut crate::widget::Chart, pressed: Option<bool>| {
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let time = ctx.input(|input| input.time) + 0.1;
+        frame(&ctx, chart, time, events)
+    };
+    assert_eq!(pointer(&mut chart, None), egui::CursorIcon::PointingHand);
+    for pressed in [Some(true), Some(false)] {
+        pointer(&mut chart, pressed);
+    }
+    assert_eq!(
+        chart.selected_element(),
+        Some(ChartElementId::Indicator(study))
+    );
+    // Past the double-click window, a fresh pair of clicks opens the settings.
+    frame(&ctx, &mut chart, 1.0, vec![egui::Event::PointerGone]);
+    for pressed in [None, Some(true), Some(false), Some(true), Some(false), None] {
+        pointer(&mut chart, pressed);
+    }
+    assert_eq!(chart.take_indicator_settings_request(), Some(study));
+}

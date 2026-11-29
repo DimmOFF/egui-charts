@@ -2575,6 +2575,17 @@ impl Chart {
                     && !drawing_tool_active
             }) {
                 ui.ctx().set_cursor_icon(hit.result.cursor);
+            } else if drawing.is_none()
+                && response.hovered()
+                && !response.dragged()
+                && !self.zoom_mode_active
+                && !eraser_mode
+                && !drawing_tool_active
+                && element_at(pos)
+                    .is_some_and(|(id, _)| matches!(id, super::ChartElementId::Indicator(_)))
+            {
+                // An element the indicator drew takes the pointing hand.
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             self.host_events.target = drawing
                 .map(super::PointerTarget::Drawing)
@@ -3456,6 +3467,12 @@ impl Chart {
                 legend.previous_close = previous_close;
                 legend.bar_index = selected;
                 legend.studies = self.rendered_studies().indicators();
+                legend.selected_study = match self.selection.selected_id() {
+                    Some(super::ChartElementId::Indicator(id)) => {
+                        self.study_ids.iter().position(|study| *study == id)
+                    }
+                    _ => None,
+                };
                 legend.show_volume =
                     values && self.chart_type.supports_volume() && self.config.show_legend_volume;
                 #[cfg(feature = "ui")]
@@ -4117,6 +4134,16 @@ impl Chart {
         }
         if let Some(id) = overlay_remove {
             self.user_action(|chart| chart.remove_series(id));
+        }
+        // A double click on a study's element opens its settings; elsewhere it maximizes the
+        // price pane.
+        if response.double_clicked()
+            && !drawing_gesture
+            && !eraser_mode
+            && let Some(super::PointerTarget::Element(super::ChartElementId::Indicator(id))) =
+                self.host_events.target.as_ref()
+        {
+            self.indicator_settings_request = Some(*id);
         }
         // The pane layout reads it to maximize or restore the price pane.
         self.price_plot_double_click = response.double_clicked()

@@ -586,6 +586,7 @@ impl Chart {
                 config.show_grid &= Some(entry) == first;
                 let mut panel = IndicatorPane::with_config(config);
                 panel.legend_backdrop = self.config.indicator_backdrop_opacity;
+                panel.legend_selected = current_selection == id.map(ChartElementId::Indicator);
                 panel.background = Some((
                     self.background_frame(panel_rect),
                     self.config.background_style,
@@ -1196,6 +1197,16 @@ impl Chart {
                                 && !drawing_tool_active
                         }) {
                             ui.ctx().set_cursor_icon(hit.result.cursor);
+                        } else if drawing.is_none()
+                            && pane_response.hovered()
+                            && !pane_response.dragged()
+                            && !eraser_mode
+                            && !drawing_tool_active
+                            && study_at(pos)
+                                .is_some_and(|id| matches!(id, ChartElementId::Indicator(_)))
+                        {
+                            // An element the indicator drew takes the pointing hand.
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         self.host_events.target = drawing
                             .map(crate::widget::PointerTarget::Drawing)
@@ -1505,9 +1516,20 @@ impl Chart {
                     &members,
                     crate::model::MarkerZOrder::Top,
                 );
-                // Study settings stay on the legend button and the context menu.
+                // A double click on a study's element opens its settings; elsewhere it
+                // maximizes the pane.
                 if pane_response.double_clicked() && drawing_hit.is_none() {
-                    pending_pane_maximize = Some(pane_id);
+                    let element = match self.host_events.target.as_ref() {
+                        Some(crate::widget::PointerTarget::Element(
+                            ChartElementId::Indicator(id) | ChartElementId::Series(id),
+                        )) => Some(*id),
+                        _ => None,
+                    };
+                    if let Some(id) = element {
+                        pending_series_action = Some((id, false, false));
+                    } else {
+                        pending_pane_maximize = Some(pane_id);
+                    }
                 }
                 if pane_response.clicked() && drawing_hit.is_some() {
                     pending_pane_selection = None;

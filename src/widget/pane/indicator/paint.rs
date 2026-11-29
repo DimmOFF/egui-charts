@@ -608,6 +608,15 @@ impl IndicatorPane {
                     .gamma_multiply(self.legend_backdrop.clamp(0.0, 1.0)),
             );
         }
+        // A selected study keeps its name framed, as TradingView does.
+        if self.legend_selected {
+            painter.rect_stroke(
+                backdrop,
+                theme.radius.sm,
+                Stroke::new(1.0, theme.ui.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
         painter.galley(pos, galley, text_color);
     }
 

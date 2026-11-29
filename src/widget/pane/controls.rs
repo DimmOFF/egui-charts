@@ -659,6 +659,7 @@ mod tests {
                 let click = |rect: Rect| match location {
                     "header" => rect.left_top() + egui::vec2(30.0, 10.0),
                     "axis" => rect.right_center() - egui::vec2(10.0, 0.0),
+                    "maximized" => Pos2::new(rect.center().x, rect.top() + 40.0),
                     "maximized-price" => {
                         Pos2::new((rect.left() + first_bar) / 2.0, rect.center().y)
                     }

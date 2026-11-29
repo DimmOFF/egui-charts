@@ -92,6 +92,8 @@ pub struct IndicatorPane {
     pub(super) primitive_axis_labels: Vec<(crate::chart::primitives::PriceAxisLabel, PriceMap)>,
     pub(super) axis_options: crate::config::PriceAxisOptions,
     pub(super) legend_backdrop: f32,
+    /// Whether the study's element is selected, framing its legend name.
+    pub(super) legend_selected: bool,
     /// The background of the chart showing the pane: the rect its gradient spans, its style and
     /// its solid colour. A pane shown on its own has the theme's chart background.
     pub(super) background: Option<(Rect, crate::config::BackgroundStyle, egui::Color32)>,
@@ -132,6 +134,7 @@ impl IndicatorPane {
             primitive_axis_labels: Vec::new(),
             axis_options,
             legend_backdrop: 0.6,
+            legend_selected: false,
             background: None,
             text_color: None,
         }

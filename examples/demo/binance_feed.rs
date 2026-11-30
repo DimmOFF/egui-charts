@@ -71,6 +71,8 @@ impl BinanceFeed {
             Timeframe::Hour1 => "1h",
             Timeframe::Hour4 => "4h",
             Timeframe::Day1 => "1d",
+            Timeframe::Week1 => "1w",
+            Timeframe::Month1 => "1M",
             Timeframe::Custom(seconds) => match seconds.get() {
                 120 => "2m",
                 180 => "3m",
@@ -393,5 +395,7 @@ mod tests {
         assert_eq!(BinanceFeed::interval(custom(7200)), "2h");
         assert_eq!(BinanceFeed::interval(Timeframe::Min5), "5m");
         assert_eq!(BinanceFeed::interval(Timeframe::Min1), "1m");
+        assert_eq!(BinanceFeed::interval(Timeframe::Week1), "1w");
+        assert_eq!(BinanceFeed::interval(Timeframe::Month1), "1M");
     }
 }

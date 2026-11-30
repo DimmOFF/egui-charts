@@ -47,6 +47,8 @@ pub const TIMEFRAMES: &[Timeframe] = &[
     Timeframe::Custom(NonZeroU64::new(7200).unwrap()),
     Timeframe::Hour4,
     Timeframe::Day1,
+    Timeframe::Week1,
+    Timeframe::Month1,
 ];
 
 /// Deriv serves at most this many candles per history request.
@@ -92,6 +94,41 @@ impl DerivFeed {
             },
             _ => 60,
         }
+    }
+
+    /// The granularity Deriv must be asked for to build `timeframe`, and how many of those
+    /// candles one page of `count` bars needs. Deriv serves no weekly or monthly candles, so
+    /// those are built from daily ones, seven or thirty-one days per bar.
+    fn source_plan(timeframe: Timeframe, count: u32) -> (u32, u32) {
+        let (granularity, span) = match timeframe {
+            Timeframe::Week1 => (86400, 7),
+            Timeframe::Month1 => (86400, 31),
+            _ => (Self::granularity(timeframe), 1),
+        };
+        (granularity, count.saturating_mul(span).min(HISTORY_COUNT))
+    }
+
+    /// Builds the requested weekly or monthly bars from the daily candles Deriv returned,
+    /// dropping the oldest slot when the page starts partway through it: the next page fills
+    /// that slot whole, so no half week or month is stored.
+    fn build(
+        candles: Vec<Bar>,
+        timeframe: Timeframe,
+    ) -> Result<Vec<Bar>, egui_charts::data::FeedError> {
+        if !matches!(timeframe, Timeframe::Week1 | Timeframe::Month1) {
+            return Ok(candles);
+        }
+        let oldest = candles.first().map(|bar| bar.time);
+        let mut bars = egui_charts::data::resample(&candles, Timeframe::Day1, timeframe)
+            .ok_or_else(|| {
+                egui_charts::data::FeedError::Other(format!(
+                    "daily candles do not form {timeframe} bars"
+                ))
+            })?;
+        if bars.first().map(|bar| bar.time) != oldest {
+            bars.remove(0);
+        }
+        Ok(bars)
     }
 
     fn parse_candles(value: &serde_json::Value) -> Vec<Bar> {
@@ -145,10 +182,11 @@ impl Datafeed for DerivFeed {
 
     fn history(&self, request: HistoryRequest, reply: Reply<HistoryPage>) {
         let symbol = Self::requested_symbol(&self.symbol, &request.symbol);
-        let granularity = Self::granularity(request.timeframe);
+        let target = request.timeframe;
         let count = u32::try_from(request.count.min(HISTORY_COUNT as usize))
             .unwrap_or(HISTORY_COUNT)
             .max(1);
+        let (granularity, source_count) = Self::source_plan(target, count);
         // `end` is inclusive, so stop one second before `before` to skip the bar the chart holds.
         let end = request.before.map_or_else(
             || "latest".to_owned(),
@@ -181,7 +219,7 @@ impl Datafeed for DerivFeed {
                     let request = serde_json::json!({
                         "ticks_history": symbol,
                         "adjust_start_time": 1,
-                        "count": count,
+                        "count": source_count,
                         "end": end,
                         "style": "candles",
                         "granularity": granularity
@@ -209,7 +247,9 @@ impl Datafeed for DerivFeed {
                                 if value.get("msg_type").and_then(|v| v.as_str()) == Some("candles")
                                     || value.get("candles").is_some()
                                 {
-                                    return Ok(Self::parse_candles(&value));
+                                    let candles = Self::parse_candles(&value);
+                                    let short = candles.len() < source_count as usize;
+                                    return Ok((Self::build(candles, target)?, short));
                                 }
                             }
                             Ok(Message::Ping(payload)) => {
@@ -226,13 +266,12 @@ impl Datafeed for DerivFeed {
                             }
                         }
                     }
-                    Ok(Vec::new())
+                    Ok((Vec::new(), true))
                 });
                 match result {
-                    Ok(bars) => {
+                    Ok((bars, end_of_history)) => {
                         eprintln!("Deriv history returned {} candles", bars.len());
                         // A short page means there is nothing older to page back to.
-                        let end_of_history = bars.len() < count as usize;
                         let _ = reply.send(Ok(HistoryPage::new(bars, end_of_history)));
                     }
                     Err(error) => {
@@ -378,5 +417,40 @@ mod tests {
         assert_eq!(DerivFeed::granularity(custom(7200)), 7200);
         assert_eq!(DerivFeed::granularity(Timeframe::Min5), 300);
         assert_eq!(DerivFeed::granularity(Timeframe::Min1), 60);
+    }
+
+    /// Weekly and monthly bars come from daily candles: a page of `count` bars asks for a
+    /// week's or a month's worth of days, capped at what Deriv serves.
+    #[test]
+    fn weekly_and_monthly_pages_are_built_from_daily_candles() {
+        assert_eq!(DerivFeed::source_plan(Timeframe::Week1, 10), (86400, 70));
+        assert_eq!(DerivFeed::source_plan(Timeframe::Month1, 10), (86400, 310));
+        assert_eq!(
+            DerivFeed::source_plan(Timeframe::Week1, 1000),
+            (86400, super::HISTORY_COUNT)
+        );
+        assert_eq!(DerivFeed::source_plan(Timeframe::Min5, 10), (300, 10));
+    }
+
+    /// The oldest weekly slot of a page that starts mid-week is dropped, so the next page
+    /// fills it whole instead of a half week being stored.
+    #[test]
+    fn a_page_that_starts_mid_week_drops_its_partial_week() {
+        use chrono::{TimeZone, Utc};
+
+        let day = |day_of_month| {
+            Utc.with_ymd_and_hms(2024, 1, day_of_month, 0, 0, 0)
+                .unwrap()
+        };
+        // Wednesday 2024-01-03 through Friday 2024-01-12: a partial week, then a whole one.
+        let candles: Vec<_> = (3..=12)
+            .map(|day_of_month| {
+                egui_charts::model::Bar::new(day(day_of_month), 1.0, 2.0, 0.5, 1.5, 1.0)
+            })
+            .collect();
+        let bars = DerivFeed::build(candles, Timeframe::Week1).unwrap();
+        // The complete week starts Monday 2024-01-08.
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].time, day(8));
     }
 }

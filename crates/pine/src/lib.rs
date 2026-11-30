@@ -515,6 +515,96 @@ mod tests {
         assert!((price_of("MO") - (100.0 + 144.0 * 0.01)).abs() < 1e-6, "{}", price_of("MO"));
     }
 
+    /// The weekly open follows the Sunday session that starts the week, not the UTC Monday, and
+    /// every open and previous-high/low line is drawn at the last bar.
+    #[test]
+    fn the_sessions_script_opens_the_week_on_its_sunday_session() {
+        use chrono::{Datelike, Timelike};
+
+        let Ok(source) = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../temp/pine/Trading Toolkit X Sessions.pine"
+        )) else {
+            return;
+        };
+        let script = Script::parse(&source).unwrap();
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 11, 15)
+            .unwrap()
+            .and_hms_opt(22, 0, 0)
+            .unwrap()
+            .and_utc();
+        let end = chrono::NaiveDate::from_ymd_opt(2026, 11, 30)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc();
+        let mut bars = Vec::new();
+        let mut at = start;
+        let mut step = 0i64;
+        while at <= end {
+            let weekend = at.weekday() == chrono::Weekday::Sat
+                || (at.weekday() == chrono::Weekday::Fri && at.hour() >= 22)
+                || (at.weekday() == chrono::Weekday::Sun && at.hour() < 22);
+            if !weekend {
+                let open = 1000.0 + step as f64 * 0.01;
+                bars.push(egui_charts::model::Bar::new(
+                    at,
+                    open,
+                    open + 0.2,
+                    open - 0.2,
+                    open,
+                    1.0,
+                ));
+                step += 3;
+            }
+            at += chrono::Duration::minutes(3);
+        }
+        let context = Context {
+            timeframe: egui_charts::model::Timeframe::Custom(
+                std::num::NonZeroU64::new(180).unwrap(),
+            ),
+            ..Context::default()
+        };
+        let output = script.run(&bars, &context, &[]);
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let sunday = chrono::NaiveDate::from_ymd_opt(2026, 11, 29)
+            .unwrap()
+            .and_hms_opt(22, 0, 0)
+            .unwrap()
+            .and_utc();
+        let sunday_open = bars
+            .iter()
+            .find(|bar| bar.time == sunday)
+            .expect("the Sunday session")
+            .open;
+        let price_of = |name: &str| {
+            output
+                .drawings
+                .iter()
+                .find(|drawing| drawing.text == name)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{name}: {:?}",
+                        output.drawings.iter().map(|d| &d.text).collect::<Vec<_>>()
+                    )
+                })
+                .first
+                .1
+        };
+        assert!(
+            (price_of("WO") - sunday_open).abs() < 1e-6,
+            "WO is {sunday_open}, not {}",
+            price_of("WO")
+        );
+        for level in ["DO", "WO", "MO", "PDH", "PDL", "PWH", "PWL"] {
+            assert!(
+                output.drawings.iter().any(|drawing| drawing.text == level),
+                "{level} line: {:?}",
+                output.drawings.iter().map(|d| &d.text).collect::<Vec<_>>()
+            );
+        }
+    }
+
     #[test]
     fn every_script_in_temp_pine_parses_and_runs() {
         let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../temp/pine");

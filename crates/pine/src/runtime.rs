@@ -301,8 +301,8 @@ pub struct Evaluator<'a> {
     reported: HashSet<(usize, String)>,
     depth: usize,
     bar: usize,
-    /// The time of day trading days start, which [`session_anchor`] reads from the bars.
-    day_anchor: i64,
+    /// The calendar the bars trade on, read from their session gap.
+    anchors: Anchors,
     control: Control,
     steps: usize,
     out_of_budget: bool,
@@ -379,7 +379,7 @@ impl<'a> Evaluator<'a> {
             reported: HashSet::new(),
             depth: 0,
             bar: 0,
-            day_anchor: session_anchor(bars),
+            anchors: Anchors::from_bars(bars),
             control: Control::None,
             steps: 0,
             out_of_budget: false,
@@ -1197,7 +1197,7 @@ impl<'a> Evaluator<'a> {
         let Some(bar) = self.bars.get(self.bar) else {
             return false;
         };
-        let at = |bar: &Bar| key_at(self.day_anchor, Bucket::Day, bar.time.timestamp_millis());
+        let at = |bar: &Bar| self.anchors.key(Bucket::Day, bar.time.timestamp_millis());
         self.bar
             .checked_sub(1)
             .and_then(|before| self.bars.get(before))
@@ -1209,7 +1209,7 @@ impl<'a> Evaluator<'a> {
         let Some(bar) = self.bars.get(self.bar) else {
             return false;
         };
-        let at = |bar: &Bar| key_at(self.day_anchor, Bucket::Day, bar.time.timestamp_millis());
+        let at = |bar: &Bar| self.anchors.key(Bucket::Day, bar.time.timestamp_millis());
         self.bars
             .get(self.bar + 1)
             .is_none_or(|next| at(next) != at(bar))
@@ -1226,8 +1226,8 @@ impl<'a> Evaluator<'a> {
             return false;
         };
         let bucket = Bucket::chart(self.context.timeframe);
-        let key = key_at(self.day_anchor, bucket, bar.time.timestamp_millis());
-        chrono::Utc::now().timestamp_millis() < close_at(self.day_anchor, bucket, key)
+        let key = self.anchors.key(bucket, bar.time.timestamp_millis());
+        chrono::Utc::now().timestamp_millis() < self.anchors.close(bucket, key)
     }
 
     fn member(&self, path: &str) -> Value {
@@ -2184,8 +2184,8 @@ impl<'a> Evaluator<'a> {
                         .map_or(self.bar == 0, |(bucket, previous)| {
                             let now = self.bars[self.bar].time.timestamp_millis();
                             let before = self.bars[previous].time.timestamp_millis();
-                            let anchor = self.day_anchor;
-                            key_at(anchor, bucket, now) != key_at(anchor, bucket, before)
+                            let anchors = self.anchors;
+                            anchors.key(bucket, now) != anchors.key(bucket, before)
                         });
                     Value::Bool(changed)
                 }
@@ -2295,7 +2295,7 @@ impl<'a> Evaluator<'a> {
         let Some(bar) = self.bars.get(self.bar).cloned() else {
             return Value::Na;
         };
-        let key = key_at(self.day_anchor, bucket, bar.time.timestamp_millis());
+        let key = self.anchors.key(bucket, bar.time.timestamp_millis());
         let mut slot = self
             .security
             .remove(&(id, bucket))
@@ -2317,16 +2317,16 @@ impl<'a> Evaluator<'a> {
                 // The higher bar is known whole from the first chart bar of its bucket, which is
                 // what `lookahead_on` repaints: `open` and `time` belong to that first bar.
                 let mut first = self.bar;
-                let anchor = self.day_anchor;
+                let anchors = self.anchors;
                 while first > 0
-                    && key_at(anchor, bucket, self.bars[first - 1].time.timestamp_millis()) == key
+                    && anchors.key(bucket, self.bars[first - 1].time.timestamp_millis()) == key
                 {
                     first -= 1;
                 }
                 let mut whole = self.bars[first].clone();
                 let mut ahead = first + 1;
                 while let Some(next) = self.bars.get(ahead) {
-                    if key_at(anchor, bucket, next.time.timestamp_millis()) != key {
+                    if anchors.key(bucket, next.time.timestamp_millis()) != key {
                         break;
                     }
                     whole.high = whole.high.max(next.high);
@@ -2372,7 +2372,7 @@ impl<'a> Evaluator<'a> {
             let Some(bar) = self.bars.get(index).cloned() else {
                 break;
             };
-            let at = key_at(self.day_anchor, bucket, bar.time.timestamp_millis());
+            let at = self.anchors.key(bucket, bar.time.timestamp_millis());
             if key != Some(at) {
                 if key.is_some() {
                     let completed = slot.bars.len() - 1;
@@ -2707,13 +2707,13 @@ impl<'a> Evaluator<'a> {
                     .map(str::trim)
                     .filter(|text| !text.is_empty())
                     .and_then(Bucket::parse);
-                let anchor = self.day_anchor;
+                let anchors = self.anchors;
                 let inside = |bucket: Bucket| {
-                    let key = key_at(anchor, bucket, bar_time as i64);
+                    let key = anchors.key(bucket, bar_time as i64);
                     Value::Num(if name == "time_close" {
-                        close_at(anchor, bucket, key) as f64
+                        anchors.close(bucket, key) as f64
                     } else {
-                        start_at(anchor, bucket, key) as f64
+                        anchors.start(bucket, key) as f64
                     })
                 };
                 if let Some(value) = self.session_time(name, args) {
@@ -4229,87 +4229,128 @@ impl Bucket {
         }
     }
 
-    /// The bar group a timestamp belongs to.
-    fn key(self, millis: i64) -> i64 {
-        match self {
-            Self::Fixed(span) => millis.div_euclid(span),
-            Self::Day => millis.div_euclid(86_400_000),
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// The calendar the chart's bars trade on, read from their session gap: a venue that closes for
+/// the weekend opens its week on the Sunday session, which its calendar calls Monday.
+#[derive(Clone, Copy, Debug, Default)]
+struct Anchors {
+    /// The time of day a trading day opens, in milliseconds since UTC midnight.
+    day: i64,
+    /// Whether the session after the weekend gap carries the next UTC date: a Sunday session is
+    /// the Monday trading day.
+    ahead: i64,
+}
+
+impl Anchors {
+    fn from_bars(bars: &[Bar]) -> Self {
+        let mut longest = 0;
+        let mut anchor = None;
+        for pair in bars.windows(2) {
+            let gap = pair[1].time.timestamp_millis() - pair[0].time.timestamp_millis();
+            if gap > longest {
+                longest = gap;
+                anchor = Some(pair[1].time);
+            }
+        }
+        match anchor.filter(|_| longest >= DAY_MS) {
+            Some(time) => Self {
+                day: time.timestamp_millis().rem_euclid(DAY_MS),
+                ahead: i64::from(time.weekday() == chrono::Weekday::Sun),
+            },
+            // A series that never closes for a day keeps the UTC calendar.
+            None => Self::default(),
+        }
+    }
+
+    /// The trading date of `millis`, as days since the epoch.
+    fn date(&self, millis: i64) -> i64 {
+        (millis - self.day).div_euclid(DAY_MS) + self.ahead
+    }
+
+    /// The open of the session that starts the trading date `date`, or the next session when it
+    /// falls on a weekend.
+    fn open(&self, date: i64) -> i64 {
+        let date = if self.day == 0 {
+            date
+        } else {
+            match weekday(date) {
+                chrono::Weekday::Sat => date + 2,
+                chrono::Weekday::Sun => date + 1,
+                _ => date,
+            }
+        };
+        (date - self.ahead) * DAY_MS + self.day
+    }
+
+    /// The bar group `bucket` puts `millis` in.
+    fn key(&self, bucket: Bucket, millis: i64) -> i64 {
+        match bucket {
+            Bucket::Fixed(span) => millis.div_euclid(span),
+            Bucket::Day => self.date(millis),
             // The epoch began on a Thursday; three days later is a Monday.
-            Self::Week => (millis.div_euclid(86_400_000) + 3).div_euclid(7),
-            Self::Month => chrono::DateTime::from_timestamp_millis(millis)
-                .map(|time| time.year() as i64 * 12 + time.month0() as i64)
-                .unwrap_or(0),
+            Bucket::Week => (self.date(millis) + 3).div_euclid(7),
+            Bucket::Month => month_key(self.date(millis)),
         }
     }
 
     /// The open time of the group `key` names.
-    fn start(self, key: i64) -> i64 {
-        match self {
-            Self::Fixed(span) => key * span,
-            Self::Day => key * 86_400_000,
-            Self::Week => (key * 7 - 3) * 86_400_000,
-            Self::Month => month_first(key),
+    fn start(&self, bucket: Bucket, key: i64) -> i64 {
+        match bucket {
+            Bucket::Fixed(span) => key * span,
+            Bucket::Day => self.open(key),
+            Bucket::Week => self.open(key * 7 - 3),
+            Bucket::Month => self.open(first_trading_day(key)),
         }
     }
 
-    /// The close time of the group `key` names.
-    fn close(self, key: i64) -> i64 {
-        match self {
-            Self::Month => month_first(key + 1),
-            _ => self.start(key) + self.duration_ms(),
+    /// The time the group `key` names closes.
+    fn close(&self, bucket: Bucket, key: i64) -> i64 {
+        match bucket {
+            Bucket::Fixed(span) => (key + 1) * span,
+            Bucket::Day => self.open(key + 1),
+            Bucket::Week => self.open((key + 1) * 7 - 3),
+            Bucket::Month => self.open(first_trading_day(key + 1)),
         }
     }
 }
 
-/// The bar group a timestamp belongs to, with days counted from `anchor`: the time of day the
-/// session opens, so the evening a venue opens before UTC midnight is one day and not two.
-fn key_at(anchor: i64, bucket: Bucket, millis: i64) -> i64 {
-    match bucket {
-        Bucket::Day => (millis - anchor).div_euclid(86_400_000),
-        _ => bucket.key(millis),
+/// The weekday of a date given as days since the epoch, which began on a Thursday.
+fn weekday(date: i64) -> chrono::Weekday {
+    use chrono::Weekday::*;
+    match (date + 3).rem_euclid(7) {
+        0 => Mon,
+        1 => Tue,
+        2 => Wed,
+        3 => Thu,
+        4 => Fri,
+        5 => Sat,
+        _ => Sun,
     }
-}
-
-/// The open time of the group `key_at` names.
-fn start_at(anchor: i64, bucket: Bucket, key: i64) -> i64 {
-    match bucket {
-        Bucket::Day => key * 86_400_000 + anchor,
-        _ => bucket.start(key),
-    }
-}
-
-/// The time the group `key_at` names closes.
-fn close_at(anchor: i64, bucket: Bucket, key: i64) -> i64 {
-    match bucket {
-        Bucket::Day => start_at(anchor, bucket, key) + 86_400_000,
-        _ => bucket.close(key),
-    }
-}
-
-/// The time of day trading days start, in milliseconds since midnight UTC, read from the open
-/// after the longest gap between bars: a week of FX bars opens at the Sunday session, so its days
-/// count from there. A series that never closes for a day keeps the calendar day.
-fn session_anchor(bars: &[Bar]) -> i64 {
-    let mut longest = 0;
-    let mut anchor = 0;
-    for pair in bars.windows(2) {
-        let gap = pair[1].time.timestamp_millis() - pair[0].time.timestamp_millis();
-        if gap > longest {
-            longest = gap;
-            anchor = pair[1].time.timestamp_millis().rem_euclid(86_400_000);
-        }
-    }
-    if longest < 86_400_000 { 0 } else { anchor }
 }
 
 /// The first instant of the month `year * 12 + month0`.
-fn month_first(key: i64) -> i64 {
-    let year = key.div_euclid(12) as i32;
-    let month = (key.rem_euclid(12) as u32) + 1;
-    chrono::NaiveDate::from_ymd_opt(year, month, 1)
-        .and_then(|date| date.and_hms_opt(0, 0, 0))
-        .map(|date| date.and_utc().timestamp_millis())
+fn month_key(date: i64) -> i64 {
+    chrono::DateTime::from_timestamp_millis(date * DAY_MS)
+        .map(|time| time.year() as i64 * 12 + time.month0() as i64)
         .unwrap_or(0)
+}
+
+/// The first date of the month `year * 12 + month0` that a venue trades, skipping the weekend.
+fn first_trading_day(month: i64) -> i64 {
+    let year = month.div_euclid(12) as i32;
+    let month = (month.rem_euclid(12) as u32) + 1;
+    let first = chrono::NaiveDate::from_ymd_opt(year, month, 1)
+        .and_then(|date| date.and_hms_opt(0, 0, 0))
+        .map(|date| date.and_utc().timestamp_millis().div_euclid(DAY_MS))
+        .unwrap_or(0);
+    match weekday(first) {
+        chrono::Weekday::Sat => first + 2,
+        chrono::Weekday::Sun => first + 1,
+        _ => first,
+    }
 }
 
 /// The number of `bars` closed by `now`: a bar closes when the next one opens, or after its
@@ -4380,6 +4421,93 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// Hourly bars from a Thursday session to the Monday after the Sunday session that opens
+    /// the next week: 2024-01-04 is a Thursday, 2024-01-07 the Sunday.
+    fn session_bars() -> Vec<Bar> {
+        [
+            (2024, 1, 4, 22, 90.0),
+            (2024, 1, 4, 23, 91.0),
+            (2024, 1, 5, 0, 92.0),
+            (2024, 1, 5, 1, 93.0),
+            (2024, 1, 7, 22, 100.0),
+            (2024, 1, 7, 23, 101.0),
+            (2024, 1, 8, 0, 102.0),
+            (2024, 1, 8, 1, 103.0),
+        ]
+        .into_iter()
+        .map(|(year, month, day, hour, open)| {
+            Bar::new(
+                Utc.with_ymd_and_hms(year, month, day, hour, 0, 0)
+                    .unwrap(),
+                open,
+                open + 0.5,
+                open - 0.5,
+                open,
+                1.0,
+            )
+        })
+        .collect()
+    }
+
+    /// Hourly bars around the December 2026 open, whose first session is Monday 2026-11-30
+    /// 22:00 UTC.
+    fn month_bars() -> Vec<Bar> {
+        [
+            (2026, 11, 27, 20, 90.0),
+            (2026, 11, 29, 22, 91.0),
+            (2026, 11, 30, 22, 100.0),
+            (2026, 12, 1, 0, 101.0),
+        ]
+        .into_iter()
+        .map(|(year, month, day, hour, open)| {
+            Bar::new(
+                Utc.with_ymd_and_hms(year, month, day, hour, 0, 0)
+                    .unwrap(),
+                open,
+                open + 0.5,
+                open - 0.5,
+                open,
+                1.0,
+            )
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_weekly_open_reads_the_session_that_starts_the_week() {
+        let output = run_bars(
+            "indicator(\"T\")\nvar float wo = na\nif timeframe.change(\"D\")\n    wo := request.security(syminfo.tickerid, \"W\", open, barmerge.gaps_off, barmerge.lookahead_on)\nplot(wo)\n",
+            session_bars(),
+        );
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        // The Sunday session opens the new week at 100, not the Friday session's week.
+        assert_eq!(output.plots[0].values.last().copied(), Some(100.0));
+    }
+
+    #[test]
+    fn a_week_changes_on_its_first_session() {
+        let output = run_bars(
+            "indicator(\"T\")\nplot(timeframe.change(\"W\") ? 1 : 0)\n",
+            session_bars(),
+        );
+        assert_eq!(
+            output.plots[0].values,
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn a_month_changes_on_its_first_session() {
+        let output = run_bars(
+            "indicator(\"T\")\nvar float mo = na\nif timeframe.change(\"D\")\n    mo := request.security(syminfo.tickerid, \"M\", open, barmerge.gaps_off, barmerge.lookahead_on)\nplot(timeframe.change(\"M\") ? 1 : 0)\nplot(mo)\n",
+            month_bars(),
+        );
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        assert_eq!(output.plots[0].values, [1.0, 0.0, 1.0, 0.0]);
+        // The Monday session opens December at 100, not November's first bar.
+        assert_eq!(output.plots[1].values.last().copied(), Some(100.0));
     }
 
     #[test]

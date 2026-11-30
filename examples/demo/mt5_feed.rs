@@ -52,6 +52,10 @@ fn timeframe_code(timeframe: Timeframe) -> i32 {
         Timeframe::Hour1 => 16385,
         Timeframe::Hour4 => 16388,
         Timeframe::Day1 => TIMEFRAME_D1,
+        // MT5's native weekly and monthly codes; their bars are stamped at the broker's week
+        // and month open, which the chart's venue clock lines up with.
+        Timeframe::Week1 => 32769,
+        Timeframe::Month1 => 49153,
         Timeframe::Custom(seconds) => match seconds.get() {
             120 => 2,
             180 => 3,
@@ -705,6 +709,8 @@ mod tests {
         assert_eq!(timeframe_code(Timeframe::Min5), 5);
         assert_eq!(timeframe_code(Timeframe::Hour1), 16385);
         assert_eq!(timeframe_code(Timeframe::Day1), 16408);
+        assert_eq!(timeframe_code(Timeframe::Week1), 32769);
+        assert_eq!(timeframe_code(Timeframe::Month1), 49153);
     }
 
     /// The stream's cursor is server time, so its first value must come from the terminal's own

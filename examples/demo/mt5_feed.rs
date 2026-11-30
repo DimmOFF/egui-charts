@@ -679,11 +679,14 @@ impl Quotes for Mt5Quotes {
 #[cfg(test)]
 mod tests {
     use super::{
-        Connection, Mt5Feed, UNMEASURED, observed_offset, read_offset, rounded_offset, tick_anchor,
-        ticker, timeframe_code, write_offset,
+        Connection, Mt5Feed, Mt5Link, UNMEASURED, observed_offset, read_offset, rounded_offset,
+        tick_anchor, ticker, timeframe_code, write_offset,
     };
+    use super::super::catalog::Symbols;
     use egui_charts::model::Timeframe;
     use std::num::NonZeroU64;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     fn custom(seconds: u64) -> Timeframe {
         Timeframe::Custom(NonZeroU64::new(seconds).unwrap())
@@ -734,6 +737,126 @@ mod tests {
         assert_eq!(rounded_offset(-2), 0);
         assert_eq!(rounded_offset(12_600), 12_600);
         assert_eq!(rounded_offset(-18_002), -18_000);
+    }
+
+    /// Live: the sessions script draws again after each timeframe switch, over the terminal's
+    /// own history and ticks. Run with
+    /// `cargo test --bin TradeVision -- a_live_timeframe_switch --ignored`.
+    #[test]
+    #[ignore]
+    fn a_live_timeframe_switch_draws_again() {
+        use egui_charts::widget::SeriesId;
+        use egui_charts_pine::PineStudy;
+        use egui_charts_terminal::Terminal;
+
+        let Some(connection) = Connection::open() else {
+            println!("no MT5 terminal");
+            return;
+        };
+        let symbols = Symbols::default();
+        symbols.insert(connection.instruments());
+        let link = Arc::new(Mt5Link::new(symbols, Some(connection)));
+        let mut terminal = Terminal::new(Arc::new(Mt5Feed::new(Arc::clone(&link))))
+            .with_symbol("EURUSD")
+            .with_timeframe(Timeframe::Min15);
+        let Ok(source) = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../temp/pine/Trading Toolkit X Sessions.pine"
+        )) else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut study = PineStudy::new(&source).unwrap();
+        study.set_context(Some(ctx.clone()));
+        let id = terminal.chart_mut().add_indicator(Box::new(study));
+        let mut time = 0.0;
+        let mut frame = |terminal: &mut Terminal| {
+            time += 0.02;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1600.0, 900.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let _ = terminal.show(ui);
+            });
+            output.drop_without_applying_deltas();
+        };
+        // The script draws on the last bar of the run, so its values cover exactly the bars it
+        // ran on; a picture of the previous interval covers other bars and does not count.
+        let drawn = |chart: &egui_charts::Chart, id| {
+            let bars = chart.bars(SeriesId::MAIN).len();
+            chart
+                .indicators()
+                .find(|(study, _)| *study == id)
+                .is_some_and(|(_, study)| {
+                    bars >= 600 && study.values().len() == bars && !study.drawings().is_empty()
+                })
+        };
+        for timeframe in [
+            Timeframe::Min1,
+            Timeframe::Min15,
+            Timeframe::Hour1,
+            Timeframe::Day1,
+            Timeframe::Week1,
+            Timeframe::Month1,
+            Timeframe::Min15,
+            Timeframe::Hour1,
+        ] {
+            terminal.chart_mut().set_timeframe(timeframe);
+            let started = Instant::now();
+            let mut drew = false;
+            while started.elapsed() < Duration::from_secs(30) {
+                frame(&mut terminal);
+                let bars = terminal.chart().bars(SeriesId::MAIN).len();
+                drew = drawn(terminal.chart(), id);
+                // A monthly chart hides every level of the script, so only the bars are due.
+                if bars >= 600 && (drew || timeframe == Timeframe::Month1) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!(
+                "{timeframe:?}: drew={drew} after {:?}, {} bars",
+                started.elapsed(),
+                terminal.chart().bars(SeriesId::MAIN).len()
+            );
+            assert!(drew || timeframe == Timeframe::Month1, "{timeframe:?} never drew");
+        }
+        // A user clicking through the interval list switches again before the previous page
+        // lands. The last switch must still draw once its own bars are in.
+        for timeframe in [
+            Timeframe::Min1,
+            Timeframe::Min5,
+            Timeframe::Min15,
+            Timeframe::Hour1,
+            Timeframe::Day1,
+            Timeframe::Min5,
+            Timeframe::Min15,
+        ] {
+            terminal.chart_mut().set_timeframe(timeframe);
+            frame(&mut terminal);
+            frame(&mut terminal);
+        }
+        let started = Instant::now();
+        let mut drew = false;
+        while started.elapsed() < Duration::from_secs(30) {
+            frame(&mut terminal);
+            drew = drawn(terminal.chart(), id);
+            if drew {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        println!(
+            "rapid switches: drew={drew} after {:?}, {} bars",
+            started.elapsed(),
+            terminal.chart().bars(SeriesId::MAIN).len()
+        );
+        assert!(drew, "the last of the rapid switches never drew");
     }
 
     /// Live: a scroll-back page ends right before the held bar and holds a full, gap-free run.

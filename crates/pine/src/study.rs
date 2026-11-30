@@ -1531,6 +1531,179 @@ mod tests {
         assert_eq!(study.values().len(), data.len());
     }
 
+    /// A history page as a feed sends it: `count` bars of `timeframe` ending on the Monday
+    /// session of 2026-11-30, with the weekend the venue closes for left out.
+    fn live_bars(timeframe: Timeframe, count: usize) -> Vec<Bar> {
+        use chrono::{Datelike, TimeZone, Timelike, Utc};
+
+        let end = Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap();
+        let step = chrono::Duration::milliseconds(timeframe.duration_ms());
+        let mut bars = Vec::new();
+        let mut at = end;
+        let mut price = 1000.0;
+        while bars.len() < count {
+            let weekend = at.weekday() == chrono::Weekday::Sat
+                || (at.weekday() == chrono::Weekday::Fri && at.hour() >= 22)
+                || (at.weekday() == chrono::Weekday::Sun && at.hour() < 22);
+            if !weekend {
+                bars.push(Bar::new(at, price, price + 1.0, price - 1.0, price, 1.0));
+                price -= 0.5;
+            }
+            at -= step;
+        }
+        bars.reverse();
+        bars
+    }
+
+    /// The chart's own scheduling, not only the study's, collects a background run after a
+    /// switch: the picture must come back on the new bars.
+    #[test]
+    fn a_chart_switch_draws_the_picture_again() {
+        use egui_charts::widget::SeriesId;
+        use egui_charts::ChartBuilder;
+
+        let Ok(source) = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../temp/pine/Trading Toolkit X Sessions.pine"
+        )) else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut chart = ChartBuilder::new().build();
+        chart.set_data(SeriesId::MAIN, live_bars(Timeframe::Min15, 1000));
+        let mut study = PineStudy::new(&source).unwrap();
+        study.set_context(Some(ctx.clone()));
+        let id = chart.add_indicator(Box::new(study));
+        let mut time = 0.0;
+        let mut pump = |chart: &mut egui_charts::Chart| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1200.0, 800.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    chart.show(ui);
+                });
+            });
+            output.drop_without_applying_deltas();
+        };
+        for timeframe in [
+            Timeframe::Min15,
+            Timeframe::Hour1,
+            Timeframe::Day1,
+            Timeframe::Week1,
+            Timeframe::Min15,
+            Timeframe::Hour1,
+        ] {
+            chart.set_timeframe(timeframe);
+            chart.set_data(SeriesId::MAIN, live_bars(timeframe, 1000));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let mut drawn = false;
+            while std::time::Instant::now() < deadline {
+                pump(&mut chart);
+                drawn = chart
+                    .indicators()
+                    .find(|(study, _)| *study == id)
+                    .is_some_and(|(_, study)| !study.drawings().is_empty());
+                if drawn {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(drawn, "{timeframe:?} never drew after a switch");
+        }
+    }
+
+    /// The live path: a switch empties the bars, the feed answers with the latest page and then
+    /// with older ones, and a tick keeps the forming bar moving. The picture must come back.
+    #[test]
+    fn a_reload_draws_the_picture_after_a_switch() {
+        use egui_charts::widget::SeriesId;
+        use egui_charts::ChartBuilder;
+
+        let Ok(source) = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../temp/pine/Trading Toolkit X Sessions.pine"
+        )) else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut chart = ChartBuilder::new().build();
+        chart.set_data(SeriesId::MAIN, live_bars(Timeframe::Min15, 1000));
+        let mut study = PineStudy::new(&source).unwrap();
+        study.set_context(Some(ctx.clone()));
+        let id = chart.add_indicator(Box::new(study));
+        let mut time = 0.0;
+        let mut pump = |chart: &mut egui_charts::Chart| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1200.0, 800.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    chart.show(ui);
+                });
+            });
+            output.drop_without_applying_deltas();
+        };
+        let drawn = |chart: &egui_charts::Chart| {
+            chart
+                .indicators()
+                .find(|(study, _)| *study == id)
+                .is_some_and(|(_, study)| !study.drawings().is_empty())
+        };
+        for _ in 0..100 {
+            pump(&mut chart);
+            if drawn(&chart) {
+                break;
+            }
+        }
+        for timeframe in [
+            Timeframe::Hour1,
+            Timeframe::Day1,
+            Timeframe::Min5,
+            Timeframe::Min15,
+        ] {
+            let bars = live_bars(timeframe, 1000);
+            chart.set_timeframe(timeframe);
+            chart.set_data(SeriesId::MAIN, Vec::new());
+            // The instrument resolves and the history worker answers over later frames.
+            for _ in 0..10 {
+                pump(&mut chart);
+            }
+            chart.set_data(SeriesId::MAIN, bars[500..].to_vec());
+            for _ in 0..3 {
+                pump(&mut chart);
+            }
+            chart.set_data(SeriesId::MAIN, bars.clone());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let mut drew = false;
+            while std::time::Instant::now() < deadline {
+                let mut tick = bars.last().unwrap().clone();
+                tick.close += 0.1;
+                tick.high = tick.high.max(tick.close);
+                chart.update(SeriesId::MAIN, tick);
+                pump(&mut chart);
+                if drawn(&chart) {
+                    drew = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(drew, "{timeframe:?} never drew after a reload");
+        }
+    }
+
     /// The chart asks for a full recompute whenever a history the script reads changes. The bars
     /// are the same then, so the picture drawn stays until the new run lands instead of blinking.
     #[test]

@@ -279,7 +279,7 @@ pub struct MarginsSettings {
     pub right_bars: f32,
     /// Keep the right margin the chart has when a new bar arrives instead of moving the view back
     /// to `right_bars`, so the last bar stays the same distance from the right edge.
-    #[serde(default)]
+    #[serde(default = "keep_right_margin_on_new_bar_default")]
     pub keep_right_margin_on_new_bar: bool,
     /// Empty space after the latest bar in pixels, for a chart that keeps its margin in pixels.
     /// It has priority over `right_bars`, as
@@ -291,6 +291,10 @@ pub struct MarginsSettings {
     pub right_pixels: Option<f32>,
 }
 
+fn keep_right_margin_on_new_bar_default() -> bool {
+    true
+}
+
 impl Default for MarginsSettings {
     /// The margins of a new chart, read as the settings read a chart's.
     fn default() -> Self {
@@ -299,7 +303,7 @@ impl Default for MarginsSettings {
             top_percent: (price.top * 100.0) as f32,
             bottom_percent: (price.bottom * 100.0) as f32,
             right_bars: crate::config::TimeScaleOptions::default().right_offset,
-            keep_right_margin_on_new_bar: false,
+            keep_right_margin_on_new_bar: true,
             right_pixels: None,
         }
     }

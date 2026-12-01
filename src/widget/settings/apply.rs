@@ -2928,29 +2928,30 @@ mod tests {
         }
     }
 
-    /// The "Keep right margin on a new bar" row reads and writes the chart option, and settings
-    /// saved without it keep the view following the configured margin.
+    /// The "Keep right margin on a new bar" row reads and writes the chart option, which is on by
+    /// default, and settings saved without it take that default.
     #[test]
     fn keep_right_margin_on_a_new_bar_round_trips() {
         use crate::widget::test_frames::chart;
         let mut chart = chart(&[100.0], &[110.0]);
+        assert!(
+            chart
+                .chart_options()
+                .time_scale
+                .keep_right_offset_on_new_bar,
+            "keeping the margin is the default"
+        );
+        let mut settings = ChartSettingsState::from_chart(&chart);
+        settings.margins.keep_right_margin_on_new_bar = false;
+        settings.apply_to_chart(&mut chart).unwrap();
         assert!(
             !chart
                 .chart_options()
                 .time_scale
                 .keep_right_offset_on_new_bar
         );
-        let mut settings = ChartSettingsState::from_chart(&chart);
-        settings.margins.keep_right_margin_on_new_bar = true;
-        settings.apply_to_chart(&mut chart).unwrap();
         assert!(
-            chart
-                .chart_options()
-                .time_scale
-                .keep_right_offset_on_new_bar
-        );
-        assert!(
-            ChartSettingsState::from_chart(&chart)
+            !ChartSettingsState::from_chart(&chart)
                 .margins
                 .keep_right_margin_on_new_bar
         );
@@ -2962,6 +2963,6 @@ mod tests {
             .remove("keep_right_margin_on_new_bar")
             .unwrap();
         let saved: ChartSettingsState = serde_json::from_value(saved).unwrap();
-        assert!(!saved.margins.keep_right_margin_on_new_bar);
+        assert!(saved.margins.keep_right_margin_on_new_bar);
     }
 }

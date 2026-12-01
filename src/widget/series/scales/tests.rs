@@ -260,6 +260,7 @@ fn added_only_appends_keep_a_scrolled_back_view() {
         } else {
             data[..199].to_vec()
         }));
+        chart.chart_options.time_scale.keep_right_offset_on_new_bar = false;
         let id = if added_only {
             let id = chart.add_series(SeriesOptions::default());
             chart.set_data(id, data[..199].to_vec());

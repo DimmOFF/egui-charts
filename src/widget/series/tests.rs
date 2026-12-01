@@ -670,6 +670,7 @@ fn set_data_newer_window_keeps_a_scrolled_back_view_on_bars() {
         let options = crate::config::ChartOptions {
             time_scale: crate::config::TimeScaleOptions {
                 bar_spacing,
+                keep_right_offset_on_new_bar: false,
                 ..Default::default()
             },
             ..Default::default()

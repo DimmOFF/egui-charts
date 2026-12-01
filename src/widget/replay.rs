@@ -1710,6 +1710,7 @@ mod tests {
             driver.set_speed(0.0).unwrap();
             driver.seek(time(69));
             let mut chart = Chart::new(BarData::new());
+            chart.chart_options.time_scale.keep_right_offset_on_new_bar = false;
             chart.set_symbol("A");
             chart.set_timeframe(Timeframe::Min1);
             chart.set_market_replay(Some(driver.clone()));
@@ -1746,6 +1747,7 @@ mod tests {
         }
         let minutes: Vec<_> = (0..100).map(|m| bar(m, [10.0; 5])).collect();
         let mut chart = Chart::new(BarData::from_bars(minutes));
+        chart.chart_options.time_scale.keep_right_offset_on_new_bar = false;
         chart.set_timeframe(Timeframe::Min1);
         chart.set_replay_time(Some(time(70)));
         frame(&ctx, &mut chart, 0.0, vec![]);

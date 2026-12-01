@@ -1299,6 +1299,7 @@ mod tests {
                     options.time_scale.bar_spacing = 20.0;
                     options.time_scale.max_bar_spacing = 20.0;
                     options.time_scale.shift_visible_range_on_new_bar = follow;
+                    options.time_scale.keep_right_offset_on_new_bar = false;
                     chart.set_chart_options(options);
                     frame(&ctx, &mut chart, 0.0, vec![]);
                     // Half a slot of left whitespace must not become a full plot on refresh.

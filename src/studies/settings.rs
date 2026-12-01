@@ -1448,7 +1448,12 @@ impl Indicator for ConfiguredStudy {
         // Styles and tags of the plots before the inputs changed their number keep their place,
         // and plots they add start with the study's own style and tag. Plots that keep their
         // names at the end, behind plots the inputs add or remove, keep theirs under those names.
-        if settings.plots.len() == self.line_count() && edited.line_count() != self.line_count() {
+        // A script that has not run yet declares no plots: the inputs of the dialog re-run it
+        // without bars, and its saved styles must wait for the run that names its plots again.
+        if settings.plots.len() == self.line_count()
+            && edited.line_count() != self.line_count()
+            && (edited.line_count() > 0 || !edited.values().is_empty())
+        {
             let defaults = edited.study.settings();
             let (old, new) = (settings.plots.len(), defaults.plots.len());
             let (before, after) = (self.line_names(), edited.line_names());
@@ -1923,6 +1928,85 @@ mod tests {
                 "added on {added_on:?}, dialog {dialog}"
             );
         }
+    }
+
+    /// A script names its plots only from a run over bars, so the dialog's inputs re-run it
+    /// without bars before applying the style. The saved style waits for the run that names the
+    /// plots again instead of being dropped with the plots of the empty run.
+    #[test]
+    fn a_style_change_to_a_study_that_has_not_run_survives_the_dialogs_inputs() {
+        #[derive(Clone, Default)]
+        struct Script {
+            names: Vec<String>,
+            colors: Vec<Color32>,
+            values: IndicatorValues,
+        }
+        impl Indicator for Script {
+            fn name(&self) -> &str {
+                "Script"
+            }
+            fn calculate(&mut self, data: &[Bar]) {
+                self.values = IndicatorValues::missing(data.len());
+                self.names = if data.is_empty() {
+                    Vec::new()
+                } else {
+                    vec!["A".into(), "B".into()]
+                };
+                self.colors = vec![Color32::BLUE; self.names.len()];
+            }
+            fn values(&self) -> &IndicatorValues {
+                &self.values
+            }
+            fn line_names(&self) -> Vec<String> {
+                self.names.clone()
+            }
+            fn line_count(&self) -> usize {
+                self.names.len()
+            }
+            fn colors(&self) -> Vec<Color32> {
+                self.colors.clone()
+            }
+            fn set_colors(&mut self, colors: Vec<Color32>) {
+                if !colors.is_empty() {
+                    self.colors = colors;
+                }
+            }
+            fn set_visible(&mut self, _: bool) {}
+            fn script_editable(&self) -> bool {
+                true
+            }
+            fn clone_box(&self) -> Box<dyn Indicator> {
+                Box::new(self.clone())
+            }
+        }
+        let bars: Vec<_> = (0..3)
+            .map(|i| {
+                Bar::new(
+                    chrono::DateTime::UNIX_EPOCH + chrono::Duration::minutes(i),
+                    10.0,
+                    11.0,
+                    9.0,
+                    10.5,
+                    1.0,
+                )
+            })
+            .collect();
+        let mut study = ConfiguredStudy::new(Box::new(Script::default()));
+        study.calculate(&bars);
+        let mut settings = study.settings();
+        settings.plots[1].color = Color32::MAGENTA;
+        let inputs: Vec<_> = study
+            .inputs()
+            .into_iter()
+            .map(|input| (input.id, input.value))
+            .collect();
+        assert!(!inputs.is_empty());
+        study.apply_settings(&inputs, settings).unwrap();
+        assert_eq!(study.settings().plots[1].color, Color32::MAGENTA);
+        // The next run names the plots again; the chosen style stays.
+        study.calculate(&bars);
+        assert_eq!(study.settings().plots[1].color, Color32::MAGENTA);
+        assert_eq!(study.plot_style(1).color, Color32::MAGENTA);
     }
 
     /// A study on a daily chart keeps the Interval it accepted once it has run on those bars,

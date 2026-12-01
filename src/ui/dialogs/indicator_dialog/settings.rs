@@ -312,8 +312,12 @@ impl IndicatorSettingsDialog {
         }
         // A study that draws its plots only once it has run may finish after the dialog opened,
         // and edits staged for the plot count it had then would be rejected one by one.
-        if let Some(study) = chart.indicator_mut(id)
-            && study.line_count() != self.edit.as_ref()?.settings.plots.len()
+        let lines = chart
+            .indicators()
+            .find(|(candidate, _)| *candidate == id)
+            .map(|(_, study)| study.line_count());
+        if lines != Some(self.edit.as_ref()?.settings.plots.len())
+            && let Some(study) = chart.indicator_mut(id)
         {
             self.edit.as_mut()?.settings = study.settings();
             self.line_names = study.line_names();
@@ -361,6 +365,7 @@ impl IndicatorSettingsDialog {
             .min_height(400.0)
             .top(120.0)
             .draggable(true)
+            .dim_background(false)
             .show(ctx, &mut open, |ui| {
                 crate::ui_kit::tab_bar::TabBar::new(
                     &[Tab::Inputs, Tab::Style, Tab::Visibility],

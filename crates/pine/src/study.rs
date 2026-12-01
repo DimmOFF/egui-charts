@@ -543,6 +543,11 @@ impl Indicator for PineStudy {
                 reason: "is outside its accepted values".into(),
             });
         }
+        // The settings dialog sends the study's own inputs back; setting one again would clear
+        // the values the last run drew until a new run lands.
+        if self.inputs[index].value == value {
+            return Ok(());
+        }
         let Some(decl) = self
             .script
             .inputs()
@@ -982,6 +987,24 @@ mod tests {
         study.calculate(&data);
         assert!(study.values().value(0, 3).is_some());
         assert_eq!(study.inputs()[0].default, InputValue::Integer(3));
+    }
+
+    /// The settings dialog sends the script's inputs back; an unchanged one keeps the run's
+    /// values instead of clearing them until a new run lands.
+    #[test]
+    fn an_unchanged_input_keeps_the_run() {
+        let mut study = PineStudy::new(TRIPLE_EMA).unwrap();
+        let data = bars(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        study.calculate(&data);
+        assert_eq!(study.values().len(), data.len());
+        let generation = study.generation;
+        let (id, value) = {
+            let input = &study.inputs()[0];
+            (input.id.clone(), input.value.clone())
+        };
+        study.set_input(&id, value).unwrap();
+        assert_eq!(study.values().len(), data.len(), "the run's values stay");
+        assert_eq!(study.generation, generation);
     }
 
     /// The Style tab's colour replaces a script's constant `color=`, while a per-bar palette

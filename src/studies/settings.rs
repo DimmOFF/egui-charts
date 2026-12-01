@@ -1442,7 +1442,21 @@ impl Indicator for ConfiguredStudy {
                 _ => 2,
             });
         }
+        // The dialog sends the interval inputs back unchanged; re-setting one re-runs the
+        // study without bars, which clears its values until the next run.
+        let current = edited.inputs();
         for (id, value) in inputs {
+            let synthetic = matches!(
+                id.as_str(),
+                "plot_offset" | "calculation_symbol" | "calculation_timeframe" | "wait_for_close"
+            );
+            if synthetic
+                && current
+                    .iter()
+                    .any(|input| input.id == *id && input.value == *value)
+            {
+                continue;
+            }
             edited.set_input(id, value.clone())?;
         }
         // Styles and tags of the plots before the inputs changed their number keep their place,
@@ -2007,6 +2021,45 @@ mod tests {
         study.calculate(&bars);
         assert_eq!(study.settings().plots[1].color, Color32::MAGENTA);
         assert_eq!(study.plot_style(1).color, Color32::MAGENTA);
+    }
+
+    /// The dialog sends the interval inputs back unchanged. Re-setting one re-runs the study
+    /// without bars and clears its plots until the next run, so an unchanged input must not.
+    #[test]
+    fn the_dialogs_unchanged_interval_inputs_keep_the_plots_a_run_drew() {
+        let bars: Vec<_> = (0..10)
+            .map(|i| {
+                Bar::new(
+                    chrono::DateTime::UNIX_EPOCH + chrono::Duration::minutes(i),
+                    10.0,
+                    11.0,
+                    9.0,
+                    10.5,
+                    1.0,
+                )
+            })
+            .collect();
+        let mut study = ConfiguredStudy::new(Box::new(super::super::SMA::new(5)));
+        study.calculate(&bars);
+        assert_eq!(study.values().len(), bars.len());
+        let synthetic: Vec<_> = study
+            .inputs()
+            .into_iter()
+            .filter(|input| {
+                matches!(
+                    input.id.as_str(),
+                    "plot_offset"
+                        | "calculation_symbol"
+                        | "calculation_timeframe"
+                        | "wait_for_close"
+                )
+            })
+            .map(|input| (input.id, input.value))
+            .collect();
+        assert_eq!(synthetic.len(), 4, "the chart's own inputs");
+        let settings = study.settings();
+        study.apply_settings(&synthetic, settings).unwrap();
+        assert_eq!(study.values().len(), bars.len(), "the run's values stay");
     }
 
     /// A study on a daily chart keeps the Interval it accepted once it has run on those bars,

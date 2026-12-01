@@ -247,7 +247,7 @@ pub static DESIGN_TOKENS: DesignTokens = DesignTokens {
             plus_symbol_spacing: 16.0,
         },
         position_tool: PositionToolSizingTokens {
-            min_width: 200.0,
+            min_width: 40.0,
             label_offset_y: 20.0,
         },
         charts_ext: ChartsExtSizingTokens {

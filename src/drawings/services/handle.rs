@@ -815,13 +815,13 @@ mod tests {
             // Narrower than the minimum width: the width handle sits at the box's drawn edge.
             (
                 DrawingToolType::ShortPos,
-                vec![pos2(100.0, 200.0), pos2(150.0, 250.0), pos2(150.0, 120.0)],
+                vec![pos2(100.0, 200.0), pos2(120.0, 250.0), pos2(120.0, 120.0)],
                 vec![
                     (Start, pos2(100.0, 200.0)),
-                    (End, pos2(300.0, 200.0)),
+                    (End, pos2(140.0, 200.0)),
                     (Point(1), pos2(100.0, 250.0)),
                     (Point(2), pos2(100.0, 120.0)),
-                    (Middle, pos2(200.0, 200.0)),
+                    (Middle, pos2(120.0, 200.0)),
                 ],
                 None,
             ),

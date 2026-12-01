@@ -166,7 +166,15 @@ fn stored(output: RunOutput, bars: usize) -> Stored {
         plot_visible.push(plot.visible);
         widths.push(plot.width);
         offsets.push(plot.offset);
-        per_bar_colors.push(plot.colors);
+        // A bar painted with the plot's own colour is not a palette entry: dropping it lets
+        // the Style tab's colour replace the script's constant `color=`.
+        let own = plot.color;
+        per_bar_colors.push(
+            plot.colors
+                .into_iter()
+                .map(|bar| bar.filter(|bar| *bar != own))
+                .collect(),
+        );
     }
     let candles = output
         .candles
@@ -974,6 +982,35 @@ mod tests {
         study.calculate(&data);
         assert!(study.values().value(0, 3).is_some());
         assert_eq!(study.inputs()[0].default, InputValue::Integer(3));
+    }
+
+    /// The Style tab's colour replaces a script's constant `color=`, while a per-bar palette
+    /// the script paints itself stays.
+    #[test]
+    fn the_style_tabs_colour_replaces_a_scripts_constant_plot_colour() {
+        use egui_charts::studies::{ConfiguredStudy, Indicator};
+
+        let mut study = ConfiguredStudy::new(Box::new(
+            PineStudy::new("indicator(\"T\")\nplot(close, color=color.red)\n").unwrap(),
+        ));
+        study.calculate(&bars(&[1.0, 2.0, 3.0]));
+        assert_eq!(study.plot_style(0).color, Color32::RED);
+        assert_eq!(
+            study.plot_color(0, 1),
+            None,
+            "a constant colour is the plot's own, not a per-bar palette"
+        );
+
+        let mut settings = study.settings();
+        settings.plots[0].color = Color32::BLUE;
+        study.apply_settings(&[], settings).unwrap();
+
+        assert_eq!(study.plot_style(0).color, Color32::BLUE);
+        assert_eq!(
+            study.plot_color(0, 1),
+            None,
+            "the script's red no longer wins over the Style tab"
+        );
     }
 
     /// A script's band is one style row, and its switch takes the fill off the chart.

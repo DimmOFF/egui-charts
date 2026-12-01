@@ -853,10 +853,18 @@ impl PineScripts {
                 self.keep_draft();
                 self.editing = None;
                 self.draft = kind.source().to_owned();
+                // A new script is stored at once, as TradingView lists it, so it survives a
+                // switch of scripts; a taken title gets a copy number in the source too.
+                if let Ok(study) = PineStudy::new(&self.draft) {
+                    let name = self.unique_name(study.name(), None);
+                    if name != study.name() {
+                        self.draft = script_with_title(&self.draft, &name);
+                    }
+                }
                 self.find.current = 0;
                 self.completion = None;
                 self.completion_dismissed = None;
-                self.refresh_problems();
+                changed |= self.apply();
             }
             Some(MenuAction::Rename) => {
                 self.renaming = true;
@@ -2665,10 +2673,11 @@ fn script_with_title(source: &str, name: &str) -> String {
     text
 }
 
-/// The `indicator`/`study` call up to its title, which group one ends before.
+/// The `indicator`/`study`/`strategy` call up to its title, which group one ends before. The
+/// title is either the first positional argument or a leading `title =`.
 static TITLE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r#"(?m)^([ \t]*(?:indicator|study)[ \t]*\([ \t]*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"#,
+        r#"(?m)^([ \t]*(?:indicator|study|strategy)[ \t]*\([ \t]*(?:title[ \t]*=[ \t]*)?)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"#,
     )
     .expect("the title pattern is valid")
 });
@@ -2936,8 +2945,53 @@ mod tests {
             ),
             "//@version=6\nindicator(\"New\", overlay=true)\nplot(close)"
         );
+        // A named title, as the sessions script writes it, is rewritten in place.
+        assert_eq!(
+            script_with_title(
+                "//@version=6\nindicator(title = \"Old\", overlay=true)\nplot(close)",
+                "New"
+            ),
+            "//@version=6\nindicator(title = \"New\", overlay=true)\nplot(close)"
+        );
+        assert_eq!(
+            script_with_title("strategy(\"Old\", overlay = true)", "New"),
+            "strategy(\"New\", overlay = true)"
+        );
         // A script without an indicator call keeps its source.
         assert_eq!(script_with_title("plot(close)", "New"), "plot(close)");
+    }
+
+    /// Renaming a script whose declaration names its title stores the new name.
+    #[test]
+    fn renaming_a_named_title_script_stores_the_new_name() {
+        let source = "//@version=6\nindicator(title = \"Old\", overlay = true)\nplot(close)";
+        let mut pine = editor(&[("Old", source)]);
+        pine.rename_draft = "New".to_owned();
+        assert!(pine.commit_rename());
+        assert_eq!(pine.scripts[0].name, "New");
+        assert_eq!(pine.store.load(pine.scripts[0].id).unwrap().meta.title, "New");
+        assert!(
+            pine.draft
+                .contains("indicator(title = \"New\", overlay = true)")
+        );
+    }
+
+    /// Create new stores the script at once, under a title no other script holds.
+    #[test]
+    fn creating_a_script_stores_it_under_a_free_title() {
+        let mut pine = editor(&[]);
+        assert!(pine.run_action(Some(MenuAction::New(NewKind::Indicator)), None));
+        assert_eq!(pine.scripts.len(), 1);
+        assert_eq!(pine.editing, Some(0));
+        assert_eq!(pine.scripts[0].name, "My script");
+        assert_eq!(pine.draft, pine.scripts[0].source);
+        assert_eq!(pine.store.list(None).unwrap().len(), 1);
+
+        assert!(pine.run_action(Some(MenuAction::New(NewKind::Indicator)), None));
+        assert_eq!(pine.scripts.len(), 2);
+        assert_eq!(pine.scripts[1].name, "My script (2)");
+        assert!(pine.draft.contains(r#"indicator("My script (2)")"#));
+        assert_eq!(pine.store.list(None).unwrap().len(), 2);
     }
 
     /// Saving, renaming and deleting go through the store, so a restart keeps what the editor

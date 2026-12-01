@@ -516,7 +516,7 @@ impl Terminal {
 
     fn show_study_dialogs(&mut self, ctx: &egui::Context) {
         let theme = &self.theme;
-        let chart = &self.charts[self.active];
+        let chart = &mut self.charts[self.active];
         let state = &mut self.studies;
         let mut emitted = Vec::new();
 
@@ -536,8 +536,8 @@ impl Terminal {
         state
             .indicator_settings
             .set_intervals(self.top_toolbar.timeframe_selector.timeframes());
-        let edit = state.indicator_settings.show(ctx, theme);
-        match state.settings_dialog.show(ctx, theme) {
+        let edit = state.indicator_settings.show_preview_for_chart(ctx, theme, chart);
+        match state.settings_dialog.show_preview_for_chart(ctx, theme, chart) {
             SettingsAction::None => {}
             action => emitted.push(Action::Settings(action)),
         }

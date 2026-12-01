@@ -74,6 +74,10 @@ pub struct SettingsDialog {
     price_targets_offered: bool,
     /// The axis font family the dialog was opened with, shown while the settings hold none.
     opened_font_family: Option<egui::FontFamily>,
+    /// The chart's settings when the dialog opened, restored when it closes without applying.
+    opened: Option<ChartSettingsState>,
+    /// The settings last previewed on the chart, so only a change reapplies them.
+    previewed: Option<ChartSettingsState>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -166,6 +170,8 @@ impl SettingsDialog {
             order_flow_layers: [true; 4],
             price_targets_offered: true,
             opened_font_family: None,
+            opened: None,
+            previewed: None,
         }
     }
 
@@ -239,6 +245,8 @@ impl SettingsDialog {
         self.sound_preview = None;
         self.opened_font_family = settings.scales_appearance.font_family.clone();
         self.settings = settings;
+        self.opened = Some(self.settings.clone());
+        self.previewed = None;
         self.active_tab = SettingsTab::Symbol;
         self.update_color_pickers_from_settings();
     }
@@ -388,6 +396,36 @@ impl SettingsDialog {
 
         if let Some((name, volume)) = self.sound_preview.take() {
             return SettingsAction::PreviewSound { name, volume };
+        }
+        action
+    }
+
+    /// Preview the edited settings on the chart without recording history. Closing or cancelling
+    /// restores the settings the dialog opened with; Ok restores them too, then returns the final
+    /// settings for the host to commit in one [`Chart::user_action`](crate::widget::Chart::user_action).
+    /// Call this every frame from opening until the dialog closes, using the same chart.
+    pub fn show_preview_for_chart(
+        &mut self,
+        ctx: &Context,
+        theme: &Theme,
+        chart: &mut crate::widget::Chart,
+    ) -> SettingsAction {
+        let action = self.show(ctx, theme);
+        if !self.is_open {
+            let previewed = self.previewed.take();
+            if let Some(opened) = self.opened.take()
+                && previewed.is_some()
+            {
+                let _ = opened.apply_to_chart(chart);
+                ctx.request_repaint();
+            }
+            return action;
+        }
+        if self.previewed.as_ref() != Some(&self.settings)
+            && self.settings.apply_to_chart(chart).is_ok()
+        {
+            self.previewed = Some(self.settings.clone());
+            ctx.request_repaint();
         }
         action
     }
@@ -2876,5 +2914,80 @@ mod tests {
             list.left() <= field.left() && list.right() >= field.right(),
             "the list {list:?} hangs under the field {field:?}"
         );
+    }
+
+    /// Edits preview on the chart without history, closing without applying restores the opening
+    /// settings, and Ok leaves the host one undo step.
+    #[test]
+    fn preview_restores_the_opening_settings_and_ok_records_one_step() {
+        let theme = Theme::dark();
+        let ctx = Context::default();
+        let mut chart = crate::ChartBuilder::new().with_theme(theme.clone()).build();
+        let opened = ChartSettingsState::from_chart(&chart);
+        assert_ne!(opened.grid_lines.horizontal_color, Color32::RED);
+        let mut dialog = SettingsDialog::new();
+        dialog.open(opened.clone());
+        let mut changed = opened.clone();
+        changed.grid_lines.horizontal_color = Color32::RED;
+        dialog.settings = changed.clone();
+
+        let frame = |dialog: &mut SettingsDialog,
+                     events: Vec<egui::Event>,
+                     chart: &mut crate::widget::Chart| {
+            let mut action = SettingsAction::None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| action = dialog.show_preview_for_chart(ui.ctx(), &theme, chart),
+            );
+            let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Ok" => {
+                    Some(text.pos + text.galley.size() / 2.0)
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            (action, pos)
+        };
+        let (action, _) = frame(&mut dialog, Vec::new(), &mut chart);
+        assert!(matches!(action, SettingsAction::None));
+        assert_eq!(
+            chart.config().grid_color,
+            Color32::RED,
+            "the edit previews on the chart"
+        );
+        let pos = frame(&mut dialog, Vec::new(), &mut chart).1.expect("Ok");
+        frame(&mut dialog, vec![egui::Event::PointerMoved(pos)], &mut chart);
+        let mut action = SettingsAction::None;
+        for pressed in [true, false] {
+            action = frame(
+                &mut dialog,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Default::default(),
+                }],
+                &mut chart,
+            )
+            .0;
+        }
+        let SettingsAction::Apply(settings) = action else {
+            panic!("Ok must return the previewed settings");
+        };
+        assert!(!dialog.is_open);
+        let before = ChartSettingsState::from_chart(&chart);
+        assert_eq!(
+            before.grid_lines.horizontal_color, opened.grid_lines.horizontal_color,
+            "closing restores the opening settings for the host to apply them"
+        );
+        chart.user_action(|chart| settings.apply_to_chart(chart).unwrap());
+        assert_eq!(chart.config().grid_color, Color32::RED);
+        assert!(chart.undo(), "Ok is one undo step");
+        assert_eq!(ChartSettingsState::from_chart(&chart), before);
+        assert!(!chart.undo(), "previewing leaves no history behind");
     }
 }

@@ -97,6 +97,8 @@ pub struct Terminal {
     theme_choice: Option<bool>,
     /// The quote providers the user left on in App Settings.
     data_providers: DataProviders,
+    /// Whether App Settings aligns 2h, 4h and 7h bars to New York session hours.
+    align_intraday: bool,
     toasts: Toasts,
     top_toolbar: TopToolbar,
     menus: ChartMenus,
@@ -173,6 +175,7 @@ impl Terminal {
             theme: Theme::light(),
             theme_choice: None,
             data_providers: DataProviders::default(),
+            align_intraday: false,
             toasts: Toasts::new(),
             top_toolbar: TopToolbar::new()
                 .with_config(TopToolbarConfig::default().with_height(38.0)),
@@ -777,5 +780,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn app_settings_align_every_chart_to_new_york_intraday_hours() {
+        let mut terminal = Terminal::new(Arc::new(TestFeed)).with_symbol("AAPL");
+        terminal
+            .chart_mut()
+            .set_timeframe(egui_charts::model::Timeframe::Hour4);
+        terminal.align_intraday = true;
+        frame(&mut terminal, SIZE, vec![]);
+        let at: chrono::DateTime<chrono::Utc> = "2024-03-15T10:30:00Z".parse().unwrap();
+        let expected: chrono::DateTime<chrono::Utc> = "2024-03-15T10:00:00Z".parse().unwrap();
+        assert_eq!(terminal.chart().bar_clock().bar_open(at), expected);
     }
 }

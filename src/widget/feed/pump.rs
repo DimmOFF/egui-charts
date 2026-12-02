@@ -613,7 +613,7 @@ impl Chart {
         link.trades_from_start &= retain_trades;
         self.set_quote(None);
         link.paging_stopped = false;
-        let timeframe = self.timeframe.unwrap_or_default();
+        let timeframe = self.feed_timeframe();
         link.clock = clock;
         link.rebuild_bubbles(&[]);
         if resume {
@@ -649,11 +649,11 @@ impl Chart {
         self.feed.loading_history = true;
         let request = HistoryRequest {
             symbol: self.symbol.clone(),
-            timeframe: self.timeframe.unwrap_or_default(),
+            timeframe: self.feed_timeframe(),
             clock: link.clock.clone(),
             before: None,
             since: None,
-            count: link.initial_bars,
+            count: self.feed_bar_count(link.initial_bars),
             extended_hours: self.extended_hours,
             adjusted: link.adjusted,
             conversion: self.conversion.clone(),
@@ -686,7 +686,7 @@ impl Chart {
         self.state
             .price_scale_mut()
             .set_tick_size(instrument.tick_size);
-        let timeframe = self.timeframe.unwrap_or_default();
+        let timeframe = self.feed_timeframe();
         let withheld = !supports(self.legend_instrument.as_ref(), timeframe);
         link.instrument = Some(instrument);
         self.readout_revision = crate::model::next_revision();
@@ -780,6 +780,23 @@ impl Chart {
                 "the feed of {} sent bars at or after the requested before; those bars were dropped",
                 self.symbol
             );
+        }
+        // An aligned 2h, 4h or 7h chart asks the feed for one-hour bars and folds them into its
+        // New York-aligned slots. A first slot the page starts partway through is left for the
+        // next page, as the bars before it are unknown.
+        if asked.timeframe != link.clock.timeframe().unwrap_or(asked.timeframe) {
+            let starts_at_open = page
+                .bars
+                .first()
+                .is_some_and(|bar| link.clock.bar_open(bar.time) == bar.time);
+            if let Some(bars) =
+                crate::data::resample(&page.bars, asked.timeframe, link.clock.clone())
+            {
+                page.bars = bars;
+                if !starts_at_open && !page.bars.is_empty() {
+                    page.bars.remove(0);
+                }
+            }
         }
         // Kept bars that end before the latest page would leave a hole scroll-back never fills.
         if !scroll_back
@@ -1143,11 +1160,11 @@ impl Chart {
         }
         let request = HistoryRequest {
             symbol: self.symbol.clone(),
-            timeframe: self.timeframe.unwrap_or_default(),
+            timeframe: self.feed_timeframe(),
             clock: link.clock.clone(),
             before: Some(before),
             since: self.range_start(before),
-            count: link.initial_bars.max(MIN_SCROLL_BACK_PAGE),
+            count: self.feed_bar_count(link.initial_bars.max(MIN_SCROLL_BACK_PAGE)),
             extended_hours: self.extended_hours,
             adjusted: link.adjusted,
             conversion: self.conversion.clone(),

@@ -41,6 +41,8 @@ pub(super) struct State {
     auto_restore: bool,
     /// The quote providers the user left on, staged until Ok.
     providers: DataProviders,
+    /// Whether 2h, 4h and 7h bars align to New York session hours, staged until Ok.
+    align_intraday: bool,
 }
 
 impl Default for State {
@@ -54,6 +56,7 @@ impl Default for State {
                 .collect(),
             auto_restore: true,
             providers: DataProviders::default(),
+            align_intraday: false,
         }
     }
 }
@@ -65,6 +68,7 @@ impl Terminal {
         self.preferences.pane = Pane::General;
         self.preferences.auto_restore = self.layouts.auto_restore;
         self.preferences.providers = self.data_providers.clone();
+        self.preferences.align_intraday = self.align_intraday;
         let title = &mut self.preferences.title;
         title.clear();
         for part in &self.layouts.title_parts {
@@ -151,6 +155,7 @@ impl Terminal {
             self.update_theme(&ctx);
             self.preferences.auto_restore = true;
             self.preferences.providers = DataProviders::default();
+            self.preferences.align_intraday = false;
             let defaults = default_tab_title();
             let title = &mut self.preferences.title;
             title.clear();
@@ -178,6 +183,7 @@ impl Terminal {
             .collect();
         self.layouts.auto_restore = self.preferences.auto_restore;
         self.data_providers = self.preferences.providers.clone();
+        self.align_intraday = self.preferences.align_intraday;
     }
 
     fn preferences_general(&mut self, ui: &mut Ui) {
@@ -206,6 +212,20 @@ impl Terminal {
             self.theme_choice = choice;
             self.update_theme(ui.ctx());
         }
+        ui.add_space(theme.spacing.xl);
+        checkbox(
+            ui,
+            &mut self.preferences.align_intraday,
+            l10n::text(ui.ctx(), "Align 2h, 4h and 7h bars to New York hours"),
+        );
+        ui.label(
+            RichText::new(l10n::text(
+                ui.ctx(),
+                "Starts 2h bars on even hours, 4h bars at 02:00 and 7h bars at 01:00 New York time.",
+            ))
+            .size(theme.text.small)
+            .color(theme.ui.text_muted),
+        );
     }
 
     fn preferences_providers(&mut self, ui: &mut Ui) {
@@ -427,7 +447,7 @@ fn theme_card(ui: &mut Ui, label: &str, selected: bool, previews: &[&Theme]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TestFeed;
+    use crate::test_support::{SIZE, TestFeed, frame};
     use std::sync::Arc;
 
     #[test]
@@ -461,5 +481,18 @@ mod tests {
         );
         assert_eq!(terminal.layouts.title_hidden, [TabTitlePart::LastPrice]);
         assert!(terminal.layouts.auto_restore);
+    }
+
+    #[test]
+    fn the_general_pane_stages_the_intraday_alignment_until_ok() {
+        let mut terminal = Terminal::new(Arc::new(TestFeed));
+        frame(&mut terminal, SIZE, vec![]);
+        terminal.preferences_open();
+        assert!(!terminal.preferences.align_intraday);
+        terminal.preferences.align_intraday = true;
+        assert!(!terminal.align_intraday, "staged until Ok");
+        terminal.apply_preferences();
+        assert!(terminal.align_intraday);
+        assert!(terminal.user_settings().align_intraday);
     }
 }

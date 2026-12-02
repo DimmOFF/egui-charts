@@ -45,6 +45,10 @@ impl Terminal {
         // The root Ui was created before the theme was applied this frame.
         ui.set_style(ctx.global_style());
         self.poll_settings(&ctx);
+        let align_intraday = self.align_intraday;
+        for chart in &mut self.charts {
+            chart.set_align_intraday_bars(align_intraday);
+        }
         self.chart_events.clear();
         self.drawings_poll(&ctx);
         self.studies_poll(&ctx);

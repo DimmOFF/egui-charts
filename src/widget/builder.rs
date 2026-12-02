@@ -107,6 +107,7 @@ impl Chart {
             price_plot_double_click: false,
             chart_type: ChartType::Candles,
             chart_type_params: ChartTypeParams::default(),
+            align_intraday_bars: false,
             #[cfg(feature = "studies")]
             trade_profiles: Default::default(),
             pending_box_sizes: [false; 4],

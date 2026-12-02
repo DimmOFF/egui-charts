@@ -21,7 +21,8 @@ impl Chart {
         }
         let mut request =
             crate::services::AlertFeed::history_request(self.symbol(), self.timeframe()?);
-        request.clock = self.bar_clock();
+        // Alerts evaluate the feed's own bars, not the New York-aligned chart slots.
+        request.clock = self.bar_clock_with(false);
         request.extended_hours = self.extended_hours();
         request.adjusted = self.dividend_adjusted();
         request.conversion = self.conversion().map(str::to_owned);

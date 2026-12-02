@@ -302,6 +302,7 @@ impl Terminal {
         settings.symbol = Some(chart.symbol().to_owned()).filter(|symbol| !symbol.is_empty());
         settings.interval = chart.timeframe();
         settings.data_providers = self.data_providers.clone();
+        settings.align_intraday = self.align_intraday;
         self.group_settings(&mut settings, Direction::Save);
         settings
     }
@@ -314,6 +315,7 @@ impl Terminal {
             _ => None,
         };
         self.data_providers = settings.data_providers.clone();
+        self.align_intraday = settings.align_intraday;
         self.update_theme(&self.ctx());
         if let Some(symbol) = settings
             .symbol

@@ -8231,3 +8231,88 @@ fn resuming_keeps_the_bars_the_stream_built_before_the_pause() {
     }
     assert_eq!(chart.state.data().bars, bars(7));
 }
+
+/// The app setting starts 2h, 4h and 7h bars on New York session hours, and only when set.
+#[cfg(feature = "timezones")]
+#[test]
+fn aligned_intraday_bars_start_on_new_york_hours() {
+    use std::num::NonZeroU64;
+    let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+    let two_hours = Timeframe::Custom(NonZeroU64::new(2 * 3_600).unwrap());
+    let seven_hours = Timeframe::Custom(NonZeroU64::new(7 * 3_600).unwrap());
+    for (timeframe, time, expected) in [
+        (two_hours, "2024-03-15T07:30:00Z", "2024-03-15T06:00:00Z"),
+        (Timeframe::Hour4, "2024-03-15T10:30:00Z", "2024-03-15T10:00:00Z"),
+        (seven_hours, "2024-03-15T07:30:00Z", "2024-03-15T05:00:00Z"),
+    ] {
+        let mut chart = ChartBuilder::new().with_timeframe(timeframe).build();
+        assert!(
+            !chart.bar_clock().has_session(),
+            "off by default for {timeframe}"
+        );
+        chart.set_align_intraday_bars(true);
+        assert_eq!(
+            chart.bar_clock().bar_open(at(time)),
+            at(expected),
+            "{timeframe}"
+        );
+    }
+}
+
+/// An aligned 4h chart asks for one-hour bars and folds them into its New York slots.
+#[cfg(feature = "timezones")]
+#[test]
+fn aligned_four_hour_bars_fold_one_hour_history() {
+    let feed = Arc::new(Script::default());
+    let mut chart = fed(&feed, Some("A"));
+    chart.set_timeframe(Timeframe::Hour4);
+    chart.set_align_intraday_bars(true);
+    let mut frames = Frames::new();
+    frames.run(&mut chart);
+    feed.resolve().send(Ok(Instrument::new("A")));
+    frames.run(&mut chart);
+    let calls = feed.calls();
+    let request = calls
+        .iter()
+        .find_map(|call| match call {
+            Call::History(request) => Some(request),
+            _ => None,
+        })
+        .expect("a history request");
+    assert_eq!(request.timeframe, Timeframe::Hour1);
+    assert_eq!(request.count, 4000, "four one-hour bars per four-hour bar");
+    let start = "2024-03-15T06:00:00Z".parse::<DateTime<Utc>>().unwrap();
+    let hours: Vec<Bar> = (0..8)
+        .map(|i| {
+            let close = 100.0 + i as f64;
+            Bar::new(
+                start + TimeDelta::hours(i),
+                close,
+                close + 1.0,
+                close - 1.0,
+                close,
+                1.0,
+            )
+        })
+        .collect();
+    feed.page().send(page(hours, true));
+    frames.run(&mut chart);
+    let bars = chart.bars(SeriesId::MAIN);
+    assert_eq!(bars.len(), 2, "{bars:?}");
+    assert_eq!(bars[0].time, start);
+    assert_eq!(bars[1].time, start + TimeDelta::hours(4));
+    assert_eq!(
+        (
+            bars[0].open,
+            bars[0].high,
+            bars[0].low,
+            bars[0].close,
+            bars[0].volume
+        ),
+        (100.0, 104.0, 99.0, 103.0, 4.0)
+    );
+    assert_eq!(
+        (bars[1].open, bars[1].close, bars[1].volume),
+        (104.0, 107.0, 4.0)
+    );
+}

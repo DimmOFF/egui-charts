@@ -16,7 +16,9 @@ use crate::data::{
     Datafeed, DepthHistory, DepthRequest, FeedCapabilities, FeedError, Footprint, FootprintRequest,
     FootprintState, HistoryRequest, Reply, SubscriptionId, TradeRequest,
 };
-use crate::model::{Bar, BarClock, Instrument, OrderBook, Tick, Timeframe};
+use crate::model::{
+    Bar, BarClock, Instrument, OrderBook, Session, SessionWindow, Tick, Timeframe, TimezoneId,
+};
 use crate::theme::ThemeExt;
 use egui::ViewportId;
 use std::collections::BTreeSet;
@@ -1031,7 +1033,13 @@ impl Chart {
     /// a day or longer given without a feed run on UTC days under a display zone behind UTC
     /// unless they sit at its midnight, as [`format_time`](Self::format_time) reads them.
     pub fn bar_clock(&self) -> BarClock {
-        let clock = BarClock::new(self.timeframe.unwrap_or_default());
+        self.bar_clock_with(self.align_intraday_bars)
+    }
+
+    /// The chart's bar clock, aligned to New York session hours when `align` is set.
+    pub(super) fn bar_clock_with(&self, align: bool) -> BarClock {
+        let timeframe = self.timeframe.unwrap_or_default();
+        let clock = BarClock::new(timeframe);
         let clock = if self.feed_link.is_some() {
             clock.with_timezone(self.venue_timezone())
         } else {
@@ -1040,6 +1048,11 @@ impl Chart {
                 None => clock.with_local_timezone(),
             }
         };
+        if align
+            && let Some((zone, session)) = alignment_session(timeframe)
+        {
+            return clock.with_session(zone, session, false);
+        }
         match self.instrument().and_then(|instrument| {
             Some((
                 instrument
@@ -1054,6 +1067,34 @@ impl Chart {
         }
     }
 
+    /// Starts 2h, 4h and 7h bars on New York session hours: even hours, 02:00 and 01:00. The next
+    /// frame reloads their history as one-hour bars and folds them into those slots.
+    pub fn set_align_intraday_bars(&mut self, align: bool) {
+        self.align_intraday_bars = align;
+    }
+
+    /// The interval the feed supplies for the chart's bars: one-hour bars for aligned 2h, 4h and
+    /// 7h, which the chart folds into New York-aligned slots.
+    fn feed_timeframe(&self) -> Timeframe {
+        let timeframe = self.timeframe.unwrap_or_default();
+        if self.align_intraday_bars && aligned_open_hour(timeframe).is_some() {
+            Timeframe::Hour1
+        } else {
+            timeframe
+        }
+    }
+
+    /// How many feed bars of [`feed_timeframe`](Self::feed_timeframe) fill `bars` chart bars.
+    fn feed_bar_count(&self, bars: usize) -> usize {
+        let chart = self.timeframe.unwrap_or_default();
+        let feed = self.feed_timeframe();
+        if chart == feed {
+            return bars;
+        }
+        let ratio = chart.duration_ms() / feed.duration_ms().max(1);
+        bars.saturating_mul(ratio.max(1) as usize)
+    }
+
     /// The clock bars merge by: the feed's, or exact times without a feed.
     pub(super) fn clock(&self) -> BarClock {
         self.feed_link
@@ -1061,6 +1102,36 @@ impl Chart {
             .filter(|link| !link.paused)
             .map_or_else(BarClock::exact, |link| link.clock.clone())
     }
+}
+
+/// The New York hour at which an aligned interval's bars open, or `None` when the alignment does
+/// not cover it.
+fn aligned_open_hour(timeframe: Timeframe) -> Option<u32> {
+    match timeframe {
+        Timeframe::Custom(seconds) if seconds.get() == 2 * 3_600 => Some(0),
+        Timeframe::Hour4 => Some(2),
+        Timeframe::Custom(seconds) if seconds.get() == 7 * 3_600 => Some(1),
+        _ => None,
+    }
+}
+
+/// The New York zone and the continuous session whose open `timeframe`'s bars align to.
+fn alignment_session(timeframe: Timeframe) -> Option<(TimezoneId, Session)> {
+    let hour = aligned_open_hour(timeframe)?;
+    let zone = TimezoneId::named("America/New_York")
+        .or_else(|| TimezoneId::fixed_offset(-5 * 3_600))?;
+    let open = chrono::NaiveTime::from_hms_opt(hour, 0, 0)?;
+    let days = [
+        chrono::Weekday::Mon,
+        chrono::Weekday::Tue,
+        chrono::Weekday::Wed,
+        chrono::Weekday::Thu,
+        chrono::Weekday::Fri,
+        chrono::Weekday::Sat,
+        chrono::Weekday::Sun,
+    ];
+    let session = Session::new([SessionWindow::new(days, open, open)]);
+    Some((zone, session))
 }
 
 /// Describes `symbol` as the feed does for `conversion`, or as it is without one.

@@ -437,6 +437,9 @@ pub struct Chart {
     event_click: Option<String>,
     /// Timeframe of the bars, for the legend, the session breaks and the feed
     pub(crate) timeframe: Option<Timeframe>,
+    /// Whether 2h, 4h and 7h bars start on New York session hours; see
+    /// [`Chart::set_align_intraday_bars`].
+    pub(crate) align_intraday_bars: bool,
     /// The feed the chart loads from, if it was built with one.
     pub(crate) feed_link: Option<FeedLink>,
     /// Cursor mode state (Demonstration, Magic, Eraser effects)

@@ -47,6 +47,8 @@ impl Default for DataProviders {
 pub struct UserSettings {
     /// The quote providers the user left on.
     pub data_providers: DataProviders,
+    /// Whether 2h, 4h and 7h chart bars start on New York session hours.
+    pub align_intraday: bool,
     /// Name of the theme preset, as listed by [`presets`](crate::theme::presets).
     pub theme: Option<String>,
     /// The order of each symbol's listed drawings; a symbol without one keeps the order of the
@@ -154,6 +156,7 @@ impl Default for UserSettings {
         Self {
             theme: None,
             data_providers: DataProviders::default(),
+            align_intraday: false,
             drawing_sort: BTreeMap::new(),
             symbol: None,
             interval: None,

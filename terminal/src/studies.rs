@@ -83,12 +83,12 @@ impl Terminal {
         self.studies.indicators.set_factory(factory);
     }
 
-    /// Re-applies the saved source of the script `name` to every study drawn from it, keeping
-    /// each study's inputs and pane, so an edit in the editor shows without the study being
-    /// removed and added again. Returns how many studies were reloaded.
+    /// Re-applies the saved source of the script `name` to every study drawn from it, in every
+    /// chart of every tab, keeping each study's inputs and pane, so an edit in the editor shows
+    /// without the study being removed and added again. Returns how many studies were reloaded.
     pub fn reload_script(&mut self, name: &str, source: &str) -> usize {
         let mut reloaded = 0;
-        for chart in &mut self.charts {
+        self.for_each_chart_mut(|chart| {
             let ids: Vec<SeriesId> = chart
                 .indicators()
                 .filter(|(_, study)| study.name() == name)
@@ -107,7 +107,7 @@ impl Terminal {
                 };
                 chart.set_indicator_inputs(id, inputs);
             }
-        }
+        });
         reloaded
     }
 

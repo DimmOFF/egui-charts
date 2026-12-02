@@ -816,6 +816,20 @@ impl Terminal {
         Some(chart)
     }
 
+    /// Visits every chart the terminal keeps: the ones on show and those of the other tabs.
+    pub(super) fn for_each_chart_mut(&mut self, mut visit: impl FnMut(&mut Chart)) {
+        for chart in &mut self.charts {
+            visit(chart);
+        }
+        for tab in &mut self.layouts.tabs {
+            if let Some(workspace) = &mut tab.workspace {
+                for chart in &mut workspace.charts {
+                    visit(chart);
+                }
+            }
+        }
+    }
+
     fn layout_stop_replay(&mut self) {
         if self.replay_active {
             self.perform(Action::Replay(ReplayControlAction::Stop));
@@ -1706,7 +1720,10 @@ mod tests {
     };
     use egui_charts::model::ChartType;
     use egui_charts::services::StoreKind;
-    use egui_charts::studies::{CustomIndicator, IndicatorFactory, InputValue, RSI, SMA};
+    use egui_charts::studies::{
+        CustomIndicator, Indicator, IndicatorFactory, IndicatorValues, InputKind, InputValue, RSI,
+        SMA, StudyInput,
+    };
     use egui_charts::widget::{ChartLayoutSizing, ChartSyncOptions, PaneId};
     use std::sync::Arc;
 
@@ -2641,5 +2658,129 @@ mod tests {
             terminal.layouts.tabs[2].start,
             "the card renamed nothing on the start page"
         );
+    }
+
+    /// A script-like study: a new source keeps the inputs and stamps itself in `desc`.
+    struct Versioned {
+        desc: String,
+        period: InputValue,
+        values: IndicatorValues,
+    }
+
+    impl Versioned {
+        fn new() -> Self {
+            Self {
+                desc: "1".into(),
+                period: InputValue::Integer(3),
+                values: IndicatorValues::new(),
+            }
+        }
+    }
+
+    impl Indicator for Versioned {
+        fn name(&self) -> &str {
+            "Script"
+        }
+
+        fn desc(&self) -> &str {
+            &self.desc
+        }
+
+        fn calculate(&mut self, _data: &[egui_charts::model::Bar]) {}
+
+        fn values(&self) -> &IndicatorValues {
+            &self.values
+        }
+
+        fn inputs(&self) -> Vec<StudyInput> {
+            vec![StudyInput::new(
+                "period",
+                "Period",
+                self.period.clone(),
+                InputKind::Integer(1, 100),
+            )]
+        }
+
+        fn set_input(
+            &mut self,
+            id: &str,
+            value: InputValue,
+        ) -> Result<(), egui_charts::studies::StudyError> {
+            if id != "period" {
+                return Err(egui_charts::studies::StudyError::UnknownInput(id.into()));
+            }
+            self.period = value;
+            Ok(())
+        }
+
+        fn set_script_source(&mut self, source: &str) -> Result<(), String> {
+            self.desc = source
+                .parse::<u8>()
+                .map_err(|error| error.to_string())?
+                .to_string();
+            Ok(())
+        }
+
+        fn colors(&self) -> Vec<egui::Color32> {
+            Vec::new()
+        }
+
+        fn set_colors(&mut self, _colors: Vec<egui::Color32>) {}
+
+        fn set_visible(&mut self, _visible: bool) {}
+
+        fn clone_box(&self) -> Box<dyn Indicator> {
+            Box::new(Self {
+                desc: self.desc.clone(),
+                period: self.period.clone(),
+                values: IndicatorValues::new(),
+            })
+        }
+    }
+
+    /// Saving an edited script reloads its studies in tabs that are not on show too, each with
+    /// the inputs that tab chose.
+    #[test]
+    fn a_saved_script_reloads_the_studies_of_parked_tabs() {
+        let mut factory = IndicatorFactory::new();
+        factory.register("Script", || Box::new(Versioned::new()));
+        let mut terminal = Terminal::new(Arc::new(TestFeed))
+            .with_symbol("AAPL")
+            .with_indicator_factory(factory);
+        let study = terminal
+            .studies
+            .indicators
+            .factory()
+            .create("Script")
+            .unwrap();
+        terminal.chart_mut().add_indicator(study);
+        assert!(terminal.new_layout(Some("Second".into())));
+        let copied = terminal
+            .chart()
+            .indicators()
+            .find(|(_, study)| study.name() == "Script")
+            .unwrap()
+            .0;
+        terminal
+            .chart_mut()
+            .indicator_mut(copied)
+            .unwrap()
+            .set_input("period", InputValue::Integer(5))
+            .unwrap();
+        assert_eq!(terminal.reload_script("Script", "2"), 2);
+        let read = |chart: &Chart| {
+            let (_, study) = chart
+                .indicators()
+                .find(|(_, study)| study.name() == "Script")
+                .unwrap();
+            (study.desc().to_owned(), study.inputs()[0].value.clone())
+        };
+        assert_eq!(read(terminal.chart()), ("2".into(), InputValue::Integer(5)));
+        let parked = &terminal.layouts.tabs[0]
+            .workspace
+            .as_ref()
+            .unwrap()
+            .charts[0];
+        assert_eq!(read(parked), ("2".into(), InputValue::Integer(3)));
     }
 }

@@ -495,7 +495,9 @@ impl CapitalFeed {
         )?;
         let bars = Self::parse_prices(&body)
             .ok_or_else(|| FeedError::InvalidData("Unexpected prices reply".to_owned()))?;
-        let end_of_history = bars.len() < source_count;
+        // Capital.com caps a request without `to` to roughly six months of intraday candles, so
+        // a page shorter than `max` is not the end of history; an empty page is.
+        let end_of_history = bars.is_empty();
         let bars = if request.timeframe == source {
             bars
         } else {

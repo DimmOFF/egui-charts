@@ -30,7 +30,7 @@ impl SymbolSearchDialog {
             egui::WidgetInfo::labeled(
                 egui::Role::ListBoxOption,
                 response.enabled(),
-                &symbol.symbol,
+                crate::model::ticker(&symbol.symbol),
             )
         });
         ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -137,7 +137,7 @@ impl SymbolSearchDialog {
         paint_symbol_mark(
             ui.painter(),
             mark,
-            &symbol.symbol,
+            crate::model::ticker(&symbol.symbol),
             symbol.logo.as_deref().map(egui::ImageSource::from),
         );
         let left = mark.right() + 8.0;
@@ -292,7 +292,7 @@ pub(super) fn paint_symbol_text(
         job.wrap = egui::text::TextWrapping::truncate_at_width(width);
         ui.painter().layout_job(job)
     };
-    let name = line(&symbol.symbol, 16.0, colors[0], width);
+    let name = line(crate::model::ticker(&symbol.symbol), 16.0, colors[0], width);
     ui.painter().galley(
         Pos2::new(
             left,
@@ -320,7 +320,10 @@ pub(super) fn paint_symbol_text(
     });
     let badge_width = badge.as_ref().map_or(0.0, |badge| badge.size().x + 14.0);
     let description = line(
-        symbol.description.as_deref().unwrap_or(&symbol.symbol),
+        symbol
+            .description
+            .as_deref()
+            .unwrap_or(crate::model::ticker(&symbol.symbol)),
         12.0,
         colors[1],
         (width - badge_width).max(0.0),

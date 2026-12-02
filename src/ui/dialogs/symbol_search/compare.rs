@@ -330,7 +330,10 @@ impl CompareSymbolsDialog {
                             );
                             ui.painter().circle_filled(rect.center(), 5.0, symbol.color);
 
-                            ui.label(l10n::text(ui.ctx(), &symbol.symbol));
+                            ui.label(l10n::text(
+                                ui.ctx(),
+                                crate::model::ticker(&symbol.symbol),
+                            ));
                             ui.label(
                                 RichText::new(&symbol.name)
                                     .color(config.muted_color)
@@ -428,7 +431,7 @@ impl CompareSymbolsDialog {
             egui::WidgetInfo::labeled(
                 egui::Role::ListBoxOption,
                 response.enabled() && !is_compared,
-                &symbol.symbol,
+                crate::model::ticker(&symbol.symbol),
             )
         });
         ui.ctx()
@@ -456,7 +459,7 @@ impl CompareSymbolsDialog {
         paint_symbol_mark(
             ui.painter(),
             mark,
-            &symbol.symbol,
+            crate::model::ticker(&symbol.symbol),
             symbol.logo.as_deref().map(egui::ImageSource::from),
         );
         let left = mark.right() + 8.0;

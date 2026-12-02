@@ -189,6 +189,11 @@ pub struct Instrument {
     pub profile_resolutions: Vec<ProfileResolution>,
 }
 
+/// The symbol without its `VENUE:` feed prefix, which the symbol choosers and watchlists show.
+pub fn ticker(symbol: &str) -> &str {
+    symbol.split_once(':').map_or(symbol, |(_, ticker)| ticker)
+}
+
 impl Instrument {
     /// `symbol`, with everything else unknown.
     pub fn new(symbol: impl Into<String>) -> Self {
@@ -592,6 +597,13 @@ impl SessionWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_venue_prefix_is_not_part_of_the_shown_ticker() {
+        assert_eq!(ticker("CAPITAL:US500"), "US500");
+        assert_eq!(ticker("AAPL"), "AAPL");
+        assert_eq!(ticker("VENUE:A:B"), "A:B");
+    }
 
     #[test]
     fn test_symbol_type_display() {

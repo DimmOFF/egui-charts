@@ -1047,7 +1047,8 @@ impl WatchlistPanel {
                         }
                         WatchlistItem::Symbol { symbol, flag } => {
                             let is_selected = selected.as_deref() == Some(symbol.as_str());
-                            let translated_label = symbol.as_str();
+                            let display = crate::model::ticker(symbol);
+                            let translated_label = display;
                             response.widget_info(|| {
                                 egui::WidgetInfo::labeled(
                                     egui::Role::ListBoxOption,
@@ -1078,7 +1079,7 @@ impl WatchlistPanel {
                             paint_symbol_mark(
                                 &painter,
                                 mark,
-                                symbol,
+                                display,
                                 marks.get(symbol.as_str()).cloned(),
                             );
                             let text = cells[0].with_min_x(mark.right() + 6.0);
@@ -1097,7 +1098,7 @@ impl WatchlistPanel {
                             )
                             .add(
                                 Label::new(
-                                    RichText::new(symbol.as_str())
+                                    RichText::new(display)
                                         .font(font.clone())
                                         .color(theme.ui.text),
                                 )
@@ -1479,6 +1480,39 @@ mod tests {
             symbol: symbol.into(),
             flag: None,
         }
+    }
+
+    #[test]
+    fn a_prefixed_symbol_is_shown_without_its_venue() {
+        let ctx = egui::Context::default();
+        let mut panel = WatchlistPanel::new(vec![Watchlist::from_text("List", "CAPITAL:US500")]);
+        panel.set_quote("CAPITAL:US500", Quote::new(7413.5, 7400.0, Default::default()));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(300.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                panel.show(ui);
+            },
+        );
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        assert!(texts.iter().any(|text| text == "US500"));
+        assert!(
+            !texts.iter().any(|text| text.contains("CAPITAL:")),
+            "the venue prefix stays out of the row"
+        );
     }
 
     #[test]

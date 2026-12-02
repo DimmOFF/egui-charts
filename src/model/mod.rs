@@ -85,7 +85,7 @@ pub use date_range::DateRange;
 pub(crate) use instrument::same_currency;
 pub use instrument::{
     DataStatus, FeedService, Instrument, OverrideWindow, ProfileResolution, Session,
-    SessionOverride, SessionWindow, SymbolType,
+    SessionOverride, SessionWindow, SymbolType, ticker,
 };
 pub use kagi::{KagiConfig, KagiLine, KagiThickness, to_kagi_lines};
 pub use line_break::{

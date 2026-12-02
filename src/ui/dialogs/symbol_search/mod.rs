@@ -1642,15 +1642,21 @@ mod tests {
                 output.drop_without_applying_deltas();
                 (picked, texts)
             };
-            // Each row also shows its symbol as the description it lacks.
-            let listed = |texts: &[(String, Pos2)]| {
-                let mut names: Vec<_> = texts
+            // Each row draws its ticker as the description it lacks, and the search field above
+            // the results repeats the query: keep one position per result row.
+            let listed = |texts: &[(String, Pos2)], first_row: f32| {
+                let mut rows: Vec<Pos2> = texts
                     .iter()
-                    .map(|(text, _)| text.clone())
-                    .filter(|text| symbols.iter().any(|symbol| symbol.symbol == *text))
+                    .filter(|(text, pos)| {
+                        pos.y > first_row - 28.0
+                            && symbols
+                                .iter()
+                                .any(|symbol| crate::model::ticker(&symbol.symbol) == *text)
+                    })
+                    .map(|(_, pos)| *pos)
                     .collect();
-                names.dedup();
-                names
+                rows.dedup_by(|a, b| (a.y - b.y).abs() < 30.0);
+                rows
             };
             let button = |pos, pressed| {
                 vec![egui::Event::PointerButton {
@@ -1662,23 +1668,23 @@ mod tests {
             };
             frame(vec![]);
             let (_, texts) = frame(vec![]);
-            assert_eq!(listed(&texts), [names[0]]);
             let count = texts.iter().find(|(text, _)| text == "+2").unwrap().1;
+            assert_eq!(listed(&texts, count.y).len(), 1);
             frame(vec![egui::Event::PointerMoved(count)]);
             frame(button(count, true));
             frame(button(count, false));
             let (_, texts) = frame(vec![]);
-            assert_eq!(listed(&texts), [names[0], names[1], names[2]]);
+            assert_eq!(listed(&texts, count.y).len(), 3);
             frame(vec![egui::Event::PointerMoved(count)]);
             frame(button(count, true));
             frame(button(count, false));
             let (_, texts) = frame(vec![]);
-            assert_eq!(listed(&texts), [names[0]]);
+            assert_eq!(listed(&texts, count.y).len(), 1);
             frame(vec![egui::Event::PointerMoved(count)]);
             frame(button(count, true));
             frame(button(count, false));
             let (_, texts) = frame(vec![]);
-            let row = texts.iter().find(|(text, _)| text == names[1]).unwrap().1;
+            let row = listed(&texts, count.y)[1];
             frame(vec![egui::Event::PointerMoved(row)]);
             frame(button(row, true));
             let (picked, _) = frame(button(row, false));
@@ -1750,6 +1756,43 @@ mod tests {
             assert_eq!(names, [expected], "compare query: {query}");
             output.drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn a_prefixed_symbol_lists_without_its_venue() {
+        let symbols = vec![Instrument::new("CAPITAL:US500").with_description("US 500")];
+        let ctx = Context::default();
+        let mut dialog = SymbolSearchDialog::new();
+        dialog.open_with_query("us500".into());
+        let mut painted = Vec::new();
+        for _ in 0..3 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(1440.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = dialog.show(ui.ctx(), &symbols);
+                },
+            );
+            painted = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+        }
+        assert!(painted.iter().any(|text| text == "US500"));
+        assert!(
+            !painted.iter().any(|text| text.contains("CAPITAL:")),
+            "the venue prefix stays out of the result"
+        );
     }
 
     /// The comparison chooser lists a local catalog flat, so a contract the text names must not

@@ -34,7 +34,7 @@ impl Default for DataProviders {
             deriv: true,
             binance: true,
             mt5: true,
-            capital: true,
+            capital: false,
             mt5_utc_offset_minutes: None,
         }
     }

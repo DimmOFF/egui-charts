@@ -189,9 +189,6 @@ impl Terminal {
         if !self.preferences.open {
             self.preferences.capital_dialog = false;
         }
-        if self.preferences.open {
-            self.capital_dialog_show(&ctx);
-        }
     }
 
     /// Takes the Capital.com login result once the connector finished validating it.
@@ -205,6 +202,7 @@ impl Terminal {
                 self.preferences.capital_connected = true;
                 self.preferences.capital_status = None;
                 self.preferences.capital_dialog = false;
+                self.preferences.providers.capital = true;
                 ctx.request_repaint();
             }
             Ok(Err(error)) => {
@@ -239,72 +237,86 @@ impl Terminal {
         ctx.request_repaint();
     }
 
-    /// The Capital.com login dialog, over the settings window.
-    fn capital_dialog_show(&mut self, ctx: &egui::Context) {
-        let theme = ctx.active_theme().clone();
+    /// The Capital.com login form, inline in the Data Providers pane so it blocks nothing.
+    fn capital_form(&mut self, ui: &mut Ui) {
+        let theme = ui.active_theme().clone();
         let busy = self.preferences.capital_pending.is_some();
-        let mut open = true;
         let mut connect = false;
         let mut cancel = false;
-        Modal::new("capital_connect", "Capital.com")
-            .width(420.0)
-            .dim_background(false)
-            .show(ctx, &mut open, |ui| {
+        ui.add_space(theme.spacing.md);
+        ui.group(|ui| {
+            ui.label(
+                RichText::new(l10n::text(ui.ctx(), "Connect Capital.com"))
+                    .size(theme.text.body)
+                    .color(theme.ui.text),
+            );
+            ui.label(
+                RichText::new(l10n::text(
+                    ui.ctx(),
+                    "Enter the API key and the account login from Capital.com. \
+                     The login is saved to config/capital.json.",
+                ))
+                .size(theme.text.small)
+                .color(theme.ui.text_muted),
+            );
+            ui.add_space(theme.spacing.sm);
+            egui::Grid::new("capital_login")
+                .num_columns(2)
+                .spacing([theme.spacing.md, theme.spacing.sm])
+                .show(ui, |ui| {
+                    let login = &mut self.preferences.capital_login;
+                    for (label, value, password) in [
+                        ("API key", &mut login.api_key, false),
+                        ("Email", &mut login.identifier, false),
+                        ("Password", &mut login.password, true),
+                    ] {
+                        ui.label(
+                            RichText::new(l10n::text(ui.ctx(), label))
+                                .size(theme.text.body)
+                                .color(theme.ui.text),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(value)
+                                .password(password)
+                                .desired_width(240.0),
+                        );
+                        ui.end_row();
+                    }
+                });
+            if let Some(status) = &self.preferences.capital_status {
+                ui.add_space(theme.spacing.sm);
                 ui.label(
-                    RichText::new(l10n::text(
-                        ui.ctx(),
-                        "Enter the API key and the account login from Capital.com. \
-                         The login is saved to config/capital.json.",
-                    ))
-                    .size(theme.text.small)
-                    .color(theme.ui.text_muted),
+                    RichText::new(l10n::text(ui.ctx(), status))
+                        .size(theme.text.small)
+                        .color(theme.ui.text_muted),
                 );
-                ui.add_space(theme.spacing.md);
-                egui::Grid::new("capital_login")
-                    .num_columns(2)
-                    .spacing([theme.spacing.md, theme.spacing.sm])
-                    .show(ui, |ui| {
-                        let login = &mut self.preferences.capital_login;
-                        for (label, value, password) in [
-                            ("API key", &mut login.api_key, false),
-                            ("Email", &mut login.identifier, false),
-                            ("Password", &mut login.password, true),
-                        ] {
-                            ui.label(
-                                RichText::new(l10n::text(ui.ctx(), label))
-                                    .size(theme.text.body)
-                                    .color(theme.ui.text),
-                            );
-                            ui.add(
-                                egui::TextEdit::singleline(value)
-                                    .password(password)
-                                    .desired_width(240.0),
-                            );
-                            ui.end_row();
-                        }
-                    });
-                if let Some(status) = &self.preferences.capital_status {
-                    ui.add_space(theme.spacing.sm);
-                    ui.label(
-                        RichText::new(l10n::text(ui.ctx(), status))
-                            .size(theme.text.small)
-                            .color(theme.ui.text_muted),
-                    );
+            }
+            ui.add_space(theme.spacing.sm);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new(l10n::text(ui.ctx(), "Connect")),
+                    )
+                    .clicked()
+                {
+                    connect = true;
                 }
-                let (ok, no) = DialogFooter::new("Connect")
-                    .secondary("Cancel")
-                    .primary_enabled(!busy)
-                    .show(ui);
-                connect = ok;
-                cancel = no;
+                if ui.button(l10n::text(ui.ctx(), "Cancel")).clicked() {
+                    cancel = true;
+                }
             });
+        });
         if cancel {
-            open = false;
+            self.preferences.capital_dialog = false;
+            // Cancelling without a login leaves the provider off, as enabling it needs one.
+            if !self.preferences.capital_connected {
+                self.preferences.providers.capital = false;
+            }
         }
         if connect {
-            self.start_capital_connect(ctx);
+            self.start_capital_connect(ui.ctx());
         }
-        self.preferences.capital_dialog = open;
     }
 
     /// Writes the staged choices into the terminal, which the settings keep.
@@ -386,8 +398,9 @@ impl Terminal {
         ui.add_space(theme.spacing.lg);
         let connectable = self.services.capital_connect.is_some();
         let connected = self.preferences.capital_connected;
-        let mut connect = false;
-        let providers = &mut self.preferences.providers;
+        let mut providers = self.preferences.providers.clone();
+        let capital_before = providers.capital;
+        let mut open_form = false;
         checkbox(ui, &mut providers.deriv, DATA_PROVIDERS[0]);
         ui.add_space(theme.spacing.sm);
         checkbox(ui, &mut providers.binance, DATA_PROVIDERS[1]);
@@ -404,10 +417,18 @@ impl Terminal {
                             .color(theme.ui.accent),
                     );
                 } else if ui.button(l10n::text(ui.ctx(), "Connect")).clicked() {
-                    connect = true;
+                    open_form = true;
                 }
             }
         });
+        // Turning the provider on without a saved login asks for one; with a saved login it just
+        // starts using it.
+        if !capital_before && providers.capital && !connected {
+            open_form = true;
+        }
+        if !providers.capital {
+            self.preferences.capital_dialog = false;
+        }
         ui.add_space(theme.spacing.sm);
         ui.horizontal(|ui| {
             ui.label(
@@ -439,9 +460,13 @@ impl Terminal {
             .size(theme.text.small)
             .color(theme.ui.text_muted),
         );
-        if connect {
+        self.preferences.providers = providers;
+        if open_form {
             self.preferences.capital_dialog = true;
             self.preferences.capital_status = None;
+        }
+        if self.preferences.capital_dialog {
+            self.capital_form(ui);
         }
     }
 
@@ -693,6 +718,10 @@ mod tests {
         assert!(terminal.preferences.capital_connected);
         assert!(!terminal.preferences.capital_dialog, "the dialog closes on success");
         assert!(terminal.preferences.capital_status.is_none());
+        assert!(
+            terminal.preferences.providers.capital,
+            "a successful login turns the provider on"
+        );
     }
 
     #[test]

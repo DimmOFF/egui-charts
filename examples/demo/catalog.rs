@@ -468,9 +468,14 @@ mod tests {
         capital.insert(vec![Instrument::new("CAPITAL:GOLD").with_exchange("Capital.com")]);
         let mt5 = Mt5Link::new(Symbols::default(), None);
         let providers = Providers::default();
+        providers.set(&DataProviders {
+            capital: true,
+            ..DataProviders::default()
+        });
         assert_eq!(catalogue(&deriv, &binance, &capital, &mt5, &providers).len(), 3);
         providers.set(&DataProviders {
             binance: false,
+            capital: true,
             ..DataProviders::default()
         });
         let found = catalogue(&deriv, &binance, &capital, &mt5, &providers);

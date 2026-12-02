@@ -298,6 +298,12 @@ mod tests {
     fn a_turned_off_provider_serves_nothing() {
         let mut providers = DataProviders::default();
         assert!(venue_enabled(Venue::Binance, &providers));
+        assert!(
+            !venue_enabled(Venue::Capital, &providers),
+            "Capital.com starts off"
+        );
+        providers.capital = true;
+        assert!(venue_enabled(Venue::Capital, &providers));
         providers.binance = false;
         assert!(!venue_enabled(Venue::Binance, &providers));
         assert!(venue_enabled(Venue::Capital, &providers));

@@ -2631,8 +2631,9 @@ impl<'a> Evaluator<'a> {
     }
 
     /// `time("", session, timezone, bars_back = n)`: the bar's open time, or `na` when the bar
-    /// is outside the session. `None` when this is the plain `time(timestamp)` form.
-    fn session_time(&mut self, name: &str, args: &[Arg]) -> Option<Value> {
+    /// is outside the session, plus the bar's own open and the session's open that day, which
+    /// starts a timeframe's bars. `None` when this is the plain `time(timestamp)` form.
+    fn session_time(&mut self, name: &str, args: &[Arg]) -> Option<(Value, i64, i64)> {
         let session = args
             .get(1)
             .map(|arg| self.eval(&arg.value))
@@ -2654,14 +2655,16 @@ impl<'a> Evaluator<'a> {
         let bar = self.bar.checked_sub(back)?;
         let time = self.bars.get(bar)?.time.with_timezone(&zone);
         if !session_contains(&session, &time) {
-            return Some(Value::Na);
+            return Some((Value::Na, 0, 0));
         }
-        let open = time.timestamp_millis() as f64;
-        Some(Value::Num(if name == "time_close" {
-            open + self.context.timeframe.duration_ms() as f64
+        let open = time.timestamp_millis();
+        let anchor = session_anchor(&zone, &session, open).unwrap_or(open);
+        let value = if name == "time_close" {
+            open + self.context.timeframe.duration_ms()
         } else {
             open
-        }))
+        };
+        Some((Value::Num(value as f64), open, anchor))
     }
 
     /// `hour`, `dayofweek`, `int` and the other bare calls Pine also offers as variables.
@@ -2716,13 +2719,27 @@ impl<'a> Evaluator<'a> {
                         anchors.start(bucket, key) as f64
                     })
                 };
-                if let Some(value) = self.session_time(name, args) {
+                if let Some((value, bar_open, anchor)) = self.session_time(name, args) {
                     // Outside the session `time` is `na`; inside it, a timeframe moves to that
                     // bar's open or close.
                     if let Value::Na = value {
                         return value;
                     }
-                    return bucket.map_or(value, inside);
+                    return match bucket {
+                        // `time(tf, session)` starts the timeframe's bars at the session open,
+                        // so a 4H bar on a 02:00 session opens at 02:00, 06:00, 10:00 and so on.
+                        Some(Bucket::Fixed(span)) => {
+                            let key = (bar_open - anchor).div_euclid(span);
+                            let millis = if name == "time_close" {
+                                anchor + (key + 1) * span
+                            } else {
+                                anchor + key * span
+                            };
+                            Value::Num(millis as f64)
+                        }
+                        Some(bucket) => inside(bucket),
+                        None => value,
+                    };
                 }
                 if let Some(bucket) = bucket {
                     return inside(bucket);
@@ -3614,6 +3631,33 @@ fn session_contains(
         minutes >= start && minutes < end
     } else {
         minutes >= start || minutes < end
+    }
+}
+
+/// The open of the session that contains `millis`, in `zone`: `time(tf, session)` starts the
+/// timeframe's bars there instead of at UTC midnight.
+fn session_anchor(
+    zone: &egui_charts::model::TimezoneId,
+    session: &str,
+    millis: i64,
+) -> Option<i64> {
+    let (start, _) = session_window(session)?;
+    let local = chrono::DateTime::from_timestamp_millis(millis)?.with_timezone(zone);
+    let at = |date: chrono::NaiveDate| {
+        let open = date.and_hms_opt((start / 60) as u32, (start % 60) as u32, 0)?;
+        // DST can skip the open itself; the session then starts at the next real instant.
+        (0..4).find_map(|hours| {
+            zone.from_local_datetime(&(open + chrono::TimeDelta::hours(hours)))
+                .earliest()
+                .map(|time| time.timestamp_millis())
+        })
+    };
+    let today = local.date_naive();
+    let open = at(today)?;
+    if open <= millis {
+        Some(open)
+    } else {
+        at(today.pred_opt()?)
     }
 }
 
@@ -5616,6 +5660,48 @@ plot(g(2))
         };
         assert_eq!(changed(0), [5, 10, 15, 20, 25, 30]);
         assert_eq!(changed(1), [15, 30]);
+    }
+
+    #[test]
+    fn a_timeframe_with_a_session_starts_its_bars_at_the_session_open() {
+        // The CFD fix asks for 4H bars on a 02:00 New York session and 7H bars on 01:00.
+        let output = run_bars(
+            "indicator(\"T\")\nplot(time(\"240\", \"0200-0200\", \"America/New_York\"))\nplot(time(\"420\", \"0100-0100\", \"America/New_York\"))\nplot(time(\"240\"))\n",
+            minute_bars(181),
+        );
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let at = |year: i32, month: u32, day: u32, hour: u32| {
+            Utc.with_ymd_and_hms(year, month, day, hour, 0, 0)
+                .unwrap()
+                .timestamp_millis() as f64
+        };
+        // 19:00 in New York is inside the 18:00-22:00 4H bar and the 15:00-22:00 7H bar.
+        assert_eq!(output.plots[0].values[0], at(2023, 12, 31, 23));
+        assert_eq!(output.plots[1].values[0], at(2023, 12, 31, 20));
+        // Without a session the same timeframe stays on UTC midnight.
+        assert_eq!(output.plots[2].values[0], at(2024, 1, 1, 0));
+        // 22:00 New York opens the next 4H bar and the next 7H bar.
+        assert_eq!(output.plots[0].values[180], at(2024, 1, 1, 3));
+        assert_eq!(output.plots[1].values[180], at(2024, 1, 1, 3));
+    }
+
+    #[test]
+    fn a_session_open_skipped_by_dst_starts_at_the_next_hour() {
+        // 2024-03-10 jumps 02:00 -> 03:00 in New York, so a 02:00 session opens at 03:00 EDT.
+        let mut bars = minute_bars(1);
+        bars[0].time = Utc.with_ymd_and_hms(2024, 3, 10, 12, 0, 0).unwrap();
+        let output = run_bars(
+            "indicator(\"T\")\nplot(time(\"240\", \"0200-0200\", \"America/New_York\"))\n",
+            bars,
+        );
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        // The 4H bar that starts at 07:00 EDT (11:00 UTC) is the one holding 08:00 EDT.
+        assert_eq!(
+            output.plots[0].values[0],
+            Utc.with_ymd_and_hms(2024, 3, 10, 11, 0, 0)
+                .unwrap()
+                .timestamp_millis() as f64
+        );
     }
 
     #[test]

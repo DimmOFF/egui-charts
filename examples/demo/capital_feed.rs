@@ -331,9 +331,13 @@ impl CapitalApi {
 fn status_error(error: ureq::Error) -> FeedError {
     match error {
         ureq::Error::Status(429, _) => FeedError::RateLimited { retry_after: None },
-        ureq::Error::Status(401, _) => FeedError::Other(
-            "Capital.com rejected the API key or its password; check capital.json".to_owned(),
-        ),
+        ureq::Error::Status(401, response) => {
+            let body = response.into_string().unwrap_or_default();
+            FeedError::Other(format!(
+                "Capital.com rejected the login (HTTP 401: {body}). Use the custom password of \
+                 an API key generated on the demo account with 2FA enabled."
+            ))
+        }
         ureq::Error::Status(code, response) => {
             let body = response.into_string().unwrap_or_default();
             FeedError::Other(format!("Capital.com HTTP {code}: {body}"))
@@ -358,11 +362,13 @@ impl Connector {
 impl CapitalConnect for Connector {
     fn connect(&self, login: CapitalLogin) -> Result<(), String> {
         let credentials = Credentials::new(login.api_key, login.identifier, login.password);
+        // Save before probing, so a rejected login still leaves the entered login on disk to fix
+        // in place instead of reporting that the file was never written.
+        credentials.save()?;
         // A throwaway session proves the login before the shared one is switched, so a typo
         // leaves the working feed alone.
         let probe = CapitalApi::new(Some(credentials.clone()));
         let instruments = probe.instruments().map_err(|error| error.to_string())?;
-        credentials.save()?;
         self.symbols.insert(instruments);
         self.api.set_credentials(credentials);
         Ok(())

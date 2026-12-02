@@ -72,6 +72,7 @@ pub struct DialogFrame {
     size: Vec2,
     auto_height: bool,
     rounding: Option<f32>,
+    order: Option<egui::Order>,
 }
 
 impl DialogFrame {
@@ -82,6 +83,7 @@ impl DialogFrame {
             size,
             auto_height: false,
             rounding: None,
+            order: None,
         }
     }
 
@@ -92,6 +94,7 @@ impl DialogFrame {
             size: Vec2::new(width, 0.0),
             auto_height: true,
             rounding: None,
+            order: None,
         }
     }
 
@@ -101,8 +104,17 @@ impl DialogFrame {
         self
     }
 
+    /// Draw above the default layer, such as over a modal the host already shows.
+    pub fn order(mut self, order: egui::Order) -> Self {
+        self.order = Some(order);
+        self
+    }
+
     /// Show the dialog. The closure receives `&mut Ui` for the dialog content.
-    pub fn show(self, ctx: &Context, add_contents: impl FnOnce(&mut Ui)) {
+    ///
+    /// Returns the layer the window is on, for a caller that has to keep it above a modal the
+    /// host draws later in the frame.
+    pub fn show(self, ctx: &Context, add_contents: impl FnOnce(&mut Ui)) -> Option<egui::LayerId> {
         let mut frame = dialog_frame(ctx);
         if let Some(r) = self.rounding {
             frame = frame.corner_radius(r);
@@ -121,6 +133,11 @@ impl DialogFrame {
             .resizable(false)
             .max_width((max.x + frame.total_margin().sum().x).max(0.0))
             .frame(frame);
+        let window = if let Some(order) = self.order {
+            window.order(order)
+        } else {
+            window
+        };
         let window = if self.auto_height {
             window
                 .default_width(inner.x)
@@ -132,7 +149,7 @@ impl DialogFrame {
 
         let input_blocked = ctx.text_edit_focused() || egui::Popup::is_any_open(ctx);
         let auto_height = self.auto_height;
-        window.show(ctx, |ui| {
+        let response = window.show(ctx, |ui| {
             let translated_label = l10n::text(ui.ctx(), &self.id);
             ui.response().widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Dialog, ui.is_enabled(), &translated_label)
@@ -154,6 +171,7 @@ impl DialogFrame {
             let focused = ui.ctx().memory(|m| m.focused()).is_some();
             ui.data_mut(|d| d.insert_temp(ui.layer_id().id.with("dialog_had_focus"), focused));
         });
+        response.map(|response| response.response.layer_id)
     }
 }
 
@@ -174,7 +192,10 @@ fn dialog_key(ui: &Ui, key: egui::Key) -> bool {
         .unwrap_or(false)
         || egui::Popup::is_any_open(ui.ctx())
         || ui.ctx().any_popup_open()
-        || ui.ctx().top_layer_id() != Some(ui.layer_id())
+        || ui
+            .ctx()
+            .memory(|m| m.areas().top_layer_id(ui.layer_id().order))
+            != Some(ui.layer_id())
         || ui.ctx().memory(|m| m.focused()).is_some()
     {
         return false;
@@ -527,6 +548,43 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn a_dialog_above_the_default_layer_still_takes_escape_and_enter() {
+        let ctx = Context::default();
+        let frame = |events| {
+            let mut result = (false, false);
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    DialogFrame::with_width("foreground", 420.0)
+                        .order(egui::Order::Foreground)
+                        .show(ui.ctx(), |ui| {
+                            result.0 = dialog_header(ui, "Foreground");
+                            result.1 = DialogFooter::new("Apply").show(ui).0;
+                        });
+                },
+            )
+            .drop_without_applying_deltas();
+            result
+        };
+        let key = |key| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        frame(vec![]);
+        frame(vec![]);
+        assert_eq!(frame(key(egui::Key::Escape)), (true, false));
+        assert_eq!(frame(key(egui::Key::Enter)), (false, true));
     }
 
     #[test]

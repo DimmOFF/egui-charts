@@ -7,7 +7,7 @@ use egui_charts::localization as l10n;
 use egui_charts::services::{DataProviders, TabTitlePart, default_tab_title};
 use egui_charts::theme::{Theme, ThemeExt};
 use egui_charts::ui_kit::checkbox::checkbox;
-use egui_charts::ui_kit::dialog::DialogFooter;
+use egui_charts::ui_kit::dialog::{DialogFooter, DialogFrame, dialog_header};
 use egui_charts::ui_kit::modal::Modal;
 use egui_charts::ui_kit::sidebar_layout::{SidebarLayout, SidebarTab};
 
@@ -120,6 +120,12 @@ impl Terminal {
             return;
         }
         let ctx = ui.ctx().clone();
+        // The login dialog floats above the settings modal. Drawing it first lets its keys win,
+        // so Escape and Enter close or confirm it instead of the settings behind it.
+        let mut capital_layer = None;
+        if self.preferences.capital_dialog {
+            capital_layer = self.capital_dialog_show(&ctx);
+        }
         let mut open = self.preferences.open;
         let mut pane = self.preferences.pane;
         let mut reset = false;
@@ -170,6 +176,13 @@ impl Terminal {
             });
         self.preferences.open = open && !apply;
         self.preferences.pane = pane;
+        // A click on the settings raises their modal above the login dialog, so put the dialog
+        // back on top to keep its buttons reachable.
+        if let Some(layer) = capital_layer {
+            if self.preferences.capital_dialog {
+                ctx.move_to_top(layer);
+            }
+        }
         if reset {
             self.theme_choice = None;
             self.update_theme(&ctx);
@@ -237,76 +250,66 @@ impl Terminal {
         ctx.request_repaint();
     }
 
-    /// The Capital.com login form, inline in the Data Providers pane so it blocks nothing.
-    fn capital_form(&mut self, ui: &mut Ui) {
-        let theme = ui.active_theme().clone();
+    /// The Capital.com login dialog, floating above the settings so it can be closed without
+    /// closing them and blocks nothing else.
+    fn capital_dialog_show(&mut self, ctx: &egui::Context) -> Option<egui::LayerId> {
+        let theme = ctx.active_theme().clone();
         let busy = self.preferences.capital_pending.is_some();
         let mut connect = false;
         let mut cancel = false;
-        ui.add_space(theme.spacing.md);
-        ui.group(|ui| {
-            ui.label(
-                RichText::new(l10n::text(ui.ctx(), "Connect Capital.com"))
-                    .size(theme.text.body)
-                    .color(theme.ui.text),
-            );
-            ui.label(
-                RichText::new(l10n::text(
-                    ui.ctx(),
-                    "Enter the API key and the account login from Capital.com. \
-                     The login is saved to config/capital.json.",
-                ))
-                .size(theme.text.small)
-                .color(theme.ui.text_muted),
-            );
-            ui.add_space(theme.spacing.sm);
-            egui::Grid::new("capital_login")
-                .num_columns(2)
-                .spacing([theme.spacing.md, theme.spacing.sm])
-                .show(ui, |ui| {
-                    let login = &mut self.preferences.capital_login;
-                    for (label, value, password) in [
-                        ("API key", &mut login.api_key, false),
-                        ("Email", &mut login.identifier, false),
-                        ("Password", &mut login.password, true),
-                    ] {
-                        ui.label(
-                            RichText::new(l10n::text(ui.ctx(), label))
-                                .size(theme.text.body)
-                                .color(theme.ui.text),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(value)
-                                .password(password)
-                                .desired_width(240.0),
-                        );
-                        ui.end_row();
-                    }
-                });
-            if let Some(status) = &self.preferences.capital_status {
-                ui.add_space(theme.spacing.sm);
+        let layer = DialogFrame::with_width("capital_connect", 420.0)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                cancel = dialog_header(ui, "Capital.com");
                 ui.label(
-                    RichText::new(l10n::text(ui.ctx(), status))
-                        .size(theme.text.small)
-                        .color(theme.ui.text_muted),
+                    RichText::new(l10n::text(
+                        ui.ctx(),
+                        "Enter the API key and the account login from Capital.com. The password \
+                         is the one set for the API key, not the account password. The login is \
+                         saved to config/capital.json.",
+                    ))
+                    .size(theme.text.small)
+                    .color(theme.ui.text_muted),
                 );
-            }
-            ui.add_space(theme.spacing.sm);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !busy,
-                        egui::Button::new(l10n::text(ui.ctx(), "Connect")),
-                    )
-                    .clicked()
-                {
-                    connect = true;
+                ui.add_space(theme.spacing.md);
+                egui::Grid::new("capital_login")
+                    .num_columns(2)
+                    .spacing([theme.spacing.md, theme.spacing.sm])
+                    .show(ui, |ui| {
+                        let login = &mut self.preferences.capital_login;
+                        for (label, value, password) in [
+                            ("API key", &mut login.api_key, false),
+                            ("Email", &mut login.identifier, false),
+                            ("API key password", &mut login.password, true),
+                        ] {
+                            ui.label(
+                                RichText::new(l10n::text(ui.ctx(), label))
+                                    .size(theme.text.body)
+                                    .color(theme.ui.text),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(value)
+                                    .password(password)
+                                    .desired_width(240.0),
+                            );
+                            ui.end_row();
+                        }
+                    });
+                if let Some(status) = &self.preferences.capital_status {
+                    ui.add_space(theme.spacing.sm);
+                    ui.label(
+                        RichText::new(l10n::text(ui.ctx(), status))
+                            .size(theme.text.small)
+                            .color(theme.ui.text_muted),
+                    );
                 }
-                if ui.button(l10n::text(ui.ctx(), "Cancel")).clicked() {
-                    cancel = true;
-                }
+                let (ok, no) = DialogFooter::new("Connect")
+                    .secondary("Cancel")
+                    .primary_enabled(!busy)
+                    .show(ui);
+                connect = ok;
+                cancel |= no;
             });
-        });
         if cancel {
             self.preferences.capital_dialog = false;
             // Cancelling without a login leaves the provider off, as enabling it needs one.
@@ -315,8 +318,9 @@ impl Terminal {
             }
         }
         if connect {
-            self.start_capital_connect(ui.ctx());
+            self.start_capital_connect(ctx);
         }
+        layer
     }
 
     /// Writes the staged choices into the terminal, which the settings keep.
@@ -464,9 +468,6 @@ impl Terminal {
         if open_form {
             self.preferences.capital_dialog = true;
             self.preferences.capital_status = None;
-        }
-        if self.preferences.capital_dialog {
-            self.capital_form(ui);
         }
     }
 
@@ -633,7 +634,7 @@ fn theme_card(ui: &mut Ui, label: &str, selected: bool, previews: &[&Theme]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{SIZE, TestFeed, frame};
+    use crate::test_support::{SIZE, TestFeed, click, frame};
     use std::sync::Arc;
 
     #[test]
@@ -739,6 +740,71 @@ mod tests {
         terminal.services.capital_connect = Some(Arc::new(Saved));
         terminal.preferences_open();
         assert!(terminal.preferences.capital_connected);
+    }
+
+    #[test]
+    fn enabling_capital_asks_for_a_login_in_a_dialog_that_leaves_the_settings_usable() {
+        let mut terminal = Terminal::new(Arc::new(TestFeed));
+        terminal.services.capital_connect = Some(Arc::new(TestConnect(Ok(()))));
+        frame(&mut terminal, SIZE, vec![]);
+        terminal.preferences_open();
+        terminal.preferences.pane = Pane::DataProviders;
+        frame(&mut terminal, SIZE, vec![]);
+        let screen = frame(&mut terminal, SIZE, vec![]);
+        click(
+            &mut terminal,
+            SIZE,
+            screen
+                .text_at("Capital.com")
+                .expect("the provider checkbox"),
+        );
+        assert!(
+            terminal.preferences.providers.capital,
+            "the click toggled the provider"
+        );
+        assert!(
+            terminal.preferences.capital_dialog,
+            "checking the provider without a login asks for one"
+        );
+        // The floating window takes a frame to lay out before it is shown.
+        frame(&mut terminal, SIZE, vec![]);
+        let screen = frame(&mut terminal, SIZE, vec![]);
+        assert!(
+            screen.text_at("capital_connect").is_some(),
+            "the login dialog is shown"
+        );
+        click(
+            &mut terminal,
+            SIZE,
+            screen.text_at("Cancel").expect("the dialog's Cancel"),
+        );
+        frame(&mut terminal, SIZE, vec![]);
+        assert!(!terminal.preferences.capital_dialog, "Cancel closes it");
+        assert!(
+            !terminal.preferences.providers.capital,
+            "cancelling without a login leaves the provider off"
+        );
+        // The dialog floats above the settings, so the settings behind it stay clickable.
+        terminal.preferences.capital_dialog = true;
+        terminal.preferences.providers.capital = true;
+        frame(&mut terminal, SIZE, vec![]);
+        let screen = frame(&mut terminal, SIZE, vec![]);
+        click(
+            &mut terminal,
+            SIZE,
+            screen.text_at("General").expect("the settings sidebar"),
+        );
+        assert_eq!(
+            terminal.preferences.pane,
+            Pane::General,
+            "the sidebar click reached the settings behind the dialog"
+        );
+        assert!(
+            frame(&mut terminal, SIZE, vec![])
+                .text_at("capital_connect")
+                .is_some(),
+            "the dialog stayed open"
+        );
     }
 
     #[test]

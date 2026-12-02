@@ -1,5 +1,5 @@
-//! Full egui-charts terminal on Deriv's and Binance's public endpoints, plus the local
-//! MetaTrader 5 terminal when one runs.
+//! Full egui-charts terminal on Deriv's and Binance's public endpoints, Capital.com's API and the
+//! local MetaTrader 5 terminal when one runs.
 //!
 //! Run natively with `cargo run --release --bin TradeVision`.
 
@@ -8,6 +8,8 @@
 
 #[path = "binance_feed.rs"]
 mod binance_feed;
+#[path = "capital_feed.rs"]
+mod capital_feed;
 #[path = "catalog.rs"]
 mod catalog;
 #[path = "combined.rs"]
@@ -93,7 +95,7 @@ fn main() -> eframe::Result {
     let mut deadline: Option<std::time::Instant> = None;
     let mut scale_off = false;
     eframe::run_ui_native(
-        "TradeVision: Deriv + Binance + MT5",
+        "TradeVision: Deriv + Binance + MT5 + Capital.com",
         options,
         move |ui, _frame| {
             // The factory captures the frame context when it is built, and scripts added from
@@ -205,11 +207,15 @@ fn build_terminal(
 ) -> Terminal {
     let binance_symbols = catalog.binance();
     let deriv_symbols = catalog.deriv();
+    let capital_symbols = catalog.capital();
+    let capital_api = catalog.capital_api();
     let mt5 = catalog.mt5();
     let mut terminal = Terminal::new(Arc::new(CombinedFeed::new(
         SYMBOL,
         deriv_symbols.clone(),
         binance_symbols.clone(),
+        capital_symbols,
+        Arc::clone(&capital_api),
         Arc::clone(&mt5),
         providers.clone(),
     )))
@@ -220,6 +226,7 @@ fn build_terminal(
     .with_quotes(Arc::new(CombinedQuotes::new(
         binance_symbols,
         deriv_symbols,
+        capital_api,
         mt5,
         providers,
     )))

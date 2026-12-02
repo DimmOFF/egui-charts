@@ -30,7 +30,7 @@ const PARTS: [TabTitlePart; 5] = [
 ];
 
 /// The data providers the settings gate, as their switches and the symbol search name them.
-pub const DATA_PROVIDERS: [&str; 3] = ["Deriv", "Binance", "MT5 Bridge"];
+pub const DATA_PROVIDERS: [&str; 4] = ["Deriv", "Binance", "MT5 Bridge", "Capital.com"];
 
 pub(super) struct State {
     pub(super) open: bool,
@@ -251,6 +251,8 @@ impl Terminal {
         checkbox(ui, &mut providers.binance, DATA_PROVIDERS[1]);
         ui.add_space(theme.spacing.sm);
         checkbox(ui, &mut providers.mt5, DATA_PROVIDERS[2]);
+        ui.add_space(theme.spacing.sm);
+        checkbox(ui, &mut providers.capital, DATA_PROVIDERS[3]);
         ui.add_space(theme.spacing.sm);
         ui.horizontal(|ui| {
             ui.label(

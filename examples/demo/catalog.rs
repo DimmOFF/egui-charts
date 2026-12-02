@@ -13,6 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+use super::capital_feed::{CapitalApi, Credentials};
 use super::deriv_feed::DERIV_PUBLIC_WS;
 use super::mt5_feed::{Connection, Mt5Link};
 use super::providers::Providers;
@@ -82,6 +83,8 @@ pub struct Catalog {
     ready: Arc<Ready>,
     deriv: Symbols,
     binance: Symbols,
+    capital: Symbols,
+    capital_api: Arc<CapitalApi>,
     mt5: Arc<Mt5Link>,
     providers: Providers,
 }
@@ -91,6 +94,8 @@ impl Catalog {
     pub fn load(providers: Providers) -> Self {
         let deriv = Symbols::default();
         let binance = Symbols::default();
+        let capital = Symbols::default();
+        let capital_api = CapitalApi::new(Credentials::load());
         // Local and quick, and the chart's first symbol may be an MT5 one, so it is ready before
         // the window opens rather than when the network fetches finish.
         let mt5 = Arc::new(Mt5Link::new(Symbols::default(), Connection::open()));
@@ -102,6 +107,8 @@ impl Catalog {
             ready: Arc::clone(&ready),
             deriv: deriv.clone(),
             binance: binance.clone(),
+            capital: capital.clone(),
+            capital_api: Arc::clone(&capital_api),
             mt5: Arc::clone(&mt5),
             providers,
         };
@@ -110,16 +117,25 @@ impl Catalog {
             .spawn(move || {
                 // Concurrent, because a slow venue must not hold up the others: a symbol from the
                 // finished catalogue is routed to its venue without waiting.
-                let (deriv_pairs, spot, futures) = std::thread::scope(|scope| {
+                let (deriv_pairs, spot, futures, capital_markets) = std::thread::scope(|scope| {
                     let deriv = scope.spawn(deriv_instruments);
                     let spot = scope.spawn(binance_instruments);
                     let futures = scope.spawn(binance_futures_instruments);
+                    let capital = capital_api.configured().then(|| {
+                        let api = Arc::clone(&capital_api);
+                        scope.spawn(move || api.instruments().map_err(|error| error.to_string()))
+                    });
                     (
                         deriv.join().unwrap_or_default(),
                         spot.join().unwrap_or_else(|_| Err("catalogue panicked".into())),
                         futures
                             .join()
                             .unwrap_or_else(|_| Err("catalogue panicked".into())),
+                        capital.map(|handle| {
+                            handle
+                                .join()
+                                .unwrap_or_else(|_| Err("catalogue panicked".into()))
+                        }),
                     )
                 });
                 let deriv_count = deriv_pairs.len();
@@ -140,10 +156,23 @@ impl Catalog {
                     }
                     Err(error) => eprintln!("Binance futures catalogue error: {error}"),
                 }
+                let mut capital_count = 0;
+                match capital_markets {
+                    Some(Ok(pairs)) => {
+                        capital_count = pairs.len();
+                        capital.insert(pairs);
+                    }
+                    Some(Err(error)) => eprintln!("Capital.com catalogue error: {error}"),
+                    None => eprintln!(
+                        "Capital.com is not configured; set CAPITAL_API_KEY, CAPITAL_IDENTIFIER \
+                         and CAPITAL_PASSWORD or add config/capital.json"
+                    ),
+                }
                 let mt5_count = mt5.symbols().all().len();
                 eprintln!(
                     "Symbol catalogue: {deriv_count} Deriv + {spot_count} Binance spot + \
-                     {futures_count} Binance futures + {mt5_count} MT5 symbols"
+                     {futures_count} Binance futures + {capital_count} Capital.com + \
+                     {mt5_count} MT5 symbols"
                 );
                 *ready
                     .loaded
@@ -167,6 +196,16 @@ impl Catalog {
         self.binance.clone()
     }
 
+    /// The Capital.com catalogue, filled when the fetch completes.
+    pub fn capital(&self) -> Symbols {
+        self.capital.clone()
+    }
+
+    /// The Capital.com session, shared by the catalogue, the history and the live streams.
+    pub fn capital_api(&self) -> Arc<CapitalApi> {
+        Arc::clone(&self.capital_api)
+    }
+
     /// The terminal this machine runs, shared by the feeds and quotes that read from it.
     pub fn mt5(&self) -> Arc<Mt5Link> {
         Arc::clone(&self.mt5)
@@ -183,7 +222,13 @@ impl Catalog {
 
     /// Every instrument loaded so far from the providers the settings leave on.
     fn catalogue(&self) -> Vec<Instrument> {
-        catalogue(&self.deriv, &self.binance, &self.mt5, &self.providers)
+        catalogue(
+            &self.deriv,
+            &self.binance,
+            &self.capital,
+            &self.mt5,
+            &self.providers,
+        )
     }
 }
 
@@ -191,6 +236,7 @@ impl Catalog {
 fn catalogue(
     deriv: &Symbols,
     binance: &Symbols,
+    capital: &Symbols,
     mt5: &Mt5Link,
     providers: &Providers,
 ) -> Vec<Instrument> {
@@ -201,6 +247,9 @@ fn catalogue(
     }
     if providers.binance {
         instruments.extend(binance.all());
+    }
+    if providers.capital {
+        instruments.extend(capital.all());
     }
     if providers.mt5 {
         instruments.extend(mt5.symbols().all());
@@ -218,6 +267,7 @@ impl SymbolSearch for Catalog {
         let ready = Arc::clone(&self.ready);
         let deriv = self.deriv.clone();
         let binance = self.binance.clone();
+        let capital = self.capital.clone();
         let mt5 = Arc::clone(&self.mt5);
         let providers = self.providers.clone();
         std::thread::spawn(move || {
@@ -230,7 +280,7 @@ impl SymbolSearch for Catalog {
                 .wait_timeout_while(loaded, Duration::from_secs(30), |loaded| !*loaded)
                 .unwrap_or_else(|error| error.into_inner());
             drop(loaded);
-            catalogue(&deriv, &binance, &mt5, &providers).search(query, reply);
+            catalogue(&deriv, &binance, &capital, &mt5, &providers).search(query, reply);
         });
     }
 }
@@ -414,15 +464,18 @@ mod tests {
         deriv.insert(vec![Instrument::new("R_100").with_exchange("Deriv")]);
         let binance = Symbols::default();
         binance.insert(vec![Instrument::new("BTCUSDT").with_exchange("Binance")]);
+        let capital = Symbols::default();
+        capital.insert(vec![Instrument::new("CAPITAL:GOLD").with_exchange("Capital.com")]);
         let mt5 = Mt5Link::new(Symbols::default(), None);
         let providers = Providers::default();
-        assert_eq!(catalogue(&deriv, &binance, &mt5, &providers).len(), 2);
+        assert_eq!(catalogue(&deriv, &binance, &capital, &mt5, &providers).len(), 3);
         providers.set(&DataProviders {
             binance: false,
             ..DataProviders::default()
         });
-        let found = catalogue(&deriv, &binance, &mt5, &providers);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].symbol, "R_100");
+        let found = catalogue(&deriv, &binance, &capital, &mt5, &providers);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().any(|instrument| instrument.symbol == "R_100"));
+        assert!(found.iter().any(|instrument| instrument.symbol == "CAPITAL:GOLD"));
     }
 }

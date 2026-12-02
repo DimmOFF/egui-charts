@@ -20,6 +20,8 @@ pub struct DataProviders {
     pub binance: bool,
     /// The local MT5 bridge.
     pub mt5: bool,
+    /// Capital.com's REST and WebSocket market data.
+    pub capital: bool,
     /// The MT5 broker's clock offset from UTC in minutes, or `None` to measure it from live
     /// quotes. A terminal started while the market is closed has no live quote to measure, and
     /// its bars would otherwise be stamped hours off.
@@ -32,6 +34,7 @@ impl Default for DataProviders {
             deriv: true,
             binance: true,
             mt5: true,
+            capital: true,
             mt5_utc_offset_minutes: None,
         }
     }

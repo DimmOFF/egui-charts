@@ -10,6 +10,7 @@ use egui_charts::model::{Instrument, Quote};
 use egui_charts::services::{DataProviders, Events, Quotes};
 
 use super::binance_feed::{BinanceFeed, BinanceQuotes, is_futures};
+use super::capital_feed::{CapitalApi, CapitalFeed, CapitalQuotes, is_capital};
 use super::catalog::Symbols;
 use super::deriv_feed::{DerivFeed, TIMEFRAMES};
 use super::deriv_services::DerivQuotes;
@@ -26,6 +27,7 @@ fn on_binance(symbols: &Symbols, symbol: &str) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Venue {
     Binance,
+    Capital,
     Mt5,
     Deriv,
 }
@@ -35,6 +37,7 @@ impl Venue {
     fn label(self) -> &'static str {
         match self {
             Self::Binance => "Binance",
+            Self::Capital => "Capital.com",
             Self::Mt5 => "MT5 Bridge",
             Self::Deriv => "Deriv",
         }
@@ -45,6 +48,7 @@ impl Venue {
 fn venue_enabled(venue: Venue, providers: &DataProviders) -> bool {
     match venue {
         Venue::Binance => providers.binance,
+        Venue::Capital => providers.capital,
         Venue::Mt5 => providers.mt5,
         Venue::Deriv => providers.deriv,
     }
@@ -68,6 +72,11 @@ fn venue_for(on_binance: bool, on_deriv: bool, deriv_known: bool, on_mt5: bool) 
 
 /// The venue of `symbol`, asking the terminal only when its catalogue cannot answer.
 fn venue(symbol: &str, binance: &Symbols, deriv: &Symbols, mt5: &Mt5Link) -> Venue {
+    // The prefix is the whole answer, so a Capital.com symbol is routed even before its catalogue
+    // loads and cannot be taken for another venue's instrument of the same name.
+    if is_capital(symbol) {
+        return Venue::Capital;
+    }
     let on_binance = on_binance(binance, symbol);
     let deriv_known = !deriv.is_empty();
     let on_deriv = deriv.contains(symbol);
@@ -78,6 +87,7 @@ fn venue(symbol: &str, binance: &Symbols, deriv: &Symbols, mt5: &Mt5Link) -> Ven
 pub struct CombinedFeed {
     deriv: DerivFeed,
     binance: BinanceFeed,
+    capital: CapitalFeed,
     mt5: Mt5Feed,
     /// The Binance catalogue, filled when the symbol search loads it.
     binance_symbols: Symbols,
@@ -93,12 +103,15 @@ impl CombinedFeed {
         deriv_symbol: impl Into<String>,
         deriv_symbols: Symbols,
         binance_symbols: Symbols,
+        capital_symbols: Symbols,
+        capital_api: Arc<CapitalApi>,
         mt5: Arc<Mt5Link>,
         providers: Providers,
     ) -> Self {
         Self {
             deriv: DerivFeed::new(deriv_symbol, deriv_symbols.clone()),
             binance: BinanceFeed::new(binance_symbols.clone()),
+            capital: CapitalFeed::new(capital_symbols, Arc::clone(&capital_api)),
             mt5: Mt5Feed::new(Arc::clone(&mt5)),
             binance_symbols,
             deriv_symbols,
@@ -136,6 +149,7 @@ impl Datafeed for CombinedFeed {
                 "Deriv".to_owned(),
                 "Binance".to_owned(),
                 "Binance Futures".to_owned(),
+                "Capital.com".to_owned(),
                 "MT5".to_owned(),
             ])
             .with_symbol_types([
@@ -149,6 +163,7 @@ impl Datafeed for CombinedFeed {
     fn resolve(&self, symbol: &str, reply: Reply<Instrument>) {
         match self.venue(symbol) {
             Ok(Venue::Binance) => self.binance.resolve(symbol, reply),
+            Ok(Venue::Capital) => self.capital.resolve(symbol, reply),
             Ok(Venue::Mt5) => self.mt5.resolve(symbol, reply),
             Ok(Venue::Deriv) => self.deriv.resolve(symbol, reply),
             Err(error) => {
@@ -168,6 +183,7 @@ impl Datafeed for CombinedFeed {
         eprintln!("History for {} via {venue:?}", request.symbol);
         match venue {
             Venue::Binance => self.binance.history(request, reply),
+            Venue::Capital => self.capital.history(request, reply),
             Venue::Mt5 => self.mt5.history(request, reply),
             Venue::Deriv => self.deriv.history(request, reply),
         }
@@ -176,6 +192,7 @@ impl Datafeed for CombinedFeed {
     fn subscribe(&self, subscription: Subscription) {
         match self.venue(&subscription.symbol) {
             Ok(Venue::Binance) => self.binance.subscribe(subscription),
+            Ok(Venue::Capital) => self.capital.subscribe(subscription),
             Ok(Venue::Mt5) => self.mt5.subscribe(subscription),
             Ok(Venue::Deriv) => self.deriv.subscribe(subscription),
             Err(error) => eprintln!("No live data for {}: {error}", subscription.symbol),
@@ -187,6 +204,7 @@ impl Datafeed for CombinedFeed {
 pub struct CombinedQuotes {
     deriv: DerivQuotes,
     binance: BinanceQuotes,
+    capital: CapitalQuotes,
     mt5: Mt5Quotes,
     binance_symbols: Symbols,
     deriv_symbols: Symbols,
@@ -198,12 +216,14 @@ impl CombinedQuotes {
     pub fn new(
         binance_symbols: Symbols,
         deriv_symbols: Symbols,
+        capital_api: Arc<CapitalApi>,
         mt5: Arc<Mt5Link>,
         providers: Providers,
     ) -> Self {
         Self {
             deriv: DerivQuotes,
             binance: BinanceQuotes,
+            capital: CapitalQuotes::new(capital_api),
             mt5: Mt5Quotes::new(Arc::clone(&mt5)),
             binance_symbols,
             deriv_symbols,
@@ -227,6 +247,7 @@ impl CombinedQuotes {
 impl Quotes for CombinedQuotes {
     fn subscribe(&self, symbols: &[String], events: Events<(String, Quote)>) {
         let mut mt5 = Vec::new();
+        let mut capital = Vec::new();
         for symbol in symbols {
             let Some(venue) = self.venue(symbol) else {
                 continue;
@@ -235,11 +256,16 @@ impl Quotes for CombinedQuotes {
                 Venue::Binance => self
                     .binance
                     .subscribe(std::slice::from_ref(symbol), events.clone()),
+                Venue::Capital => capital.push(symbol.clone()),
                 Venue::Mt5 => mt5.push(symbol.clone()),
                 Venue::Deriv => self
                     .deriv
                     .subscribe(std::slice::from_ref(symbol), events.clone()),
             }
+        }
+        // One stream serves every Capital.com quote, as one subscription takes up to 40 epics.
+        if !capital.is_empty() {
+            self.capital.subscribe(&capital, events.clone());
         }
         // One terminal connection serves every MT5 quote, so they go together.
         if !mt5.is_empty() {
@@ -274,6 +300,9 @@ mod tests {
         assert!(venue_enabled(Venue::Binance, &providers));
         providers.binance = false;
         assert!(!venue_enabled(Venue::Binance, &providers));
+        assert!(venue_enabled(Venue::Capital, &providers));
+        providers.capital = false;
+        assert!(!venue_enabled(Venue::Capital, &providers));
         assert!(venue_enabled(Venue::Deriv, &providers));
         providers.deriv = false;
         providers.mt5 = false;

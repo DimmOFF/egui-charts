@@ -60,6 +60,7 @@ impl Terminal {
         self.layouts_poll(&ctx);
         self.compare_poll(&ctx);
         self.commands_poll(&ctx);
+        self.preferences_poll(&ctx);
 
         let panel_bg = ui.style().visuals.panel_fill;
         // The frame colour behind the panels, not the whole `max_rect`: a host may have reserved a

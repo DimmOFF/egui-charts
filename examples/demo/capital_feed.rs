@@ -15,7 +15,7 @@ use egui_charts::data::{
 };
 use egui_charts::model::{Bar, Instrument, Quote, SymbolType, Tick, Timeframe};
 use egui_charts::services::{Events, Quotes};
-use egui_charts_terminal::DATA_PROVIDERS;
+use egui_charts_terminal::{CapitalConnect, CapitalLogin, DATA_PROVIDERS};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -62,6 +62,32 @@ pub struct Credentials {
 }
 
 impl Credentials {
+    pub fn new(api_key: String, identifier: String, password: String) -> Self {
+        Self {
+            api_key,
+            identifier,
+            password,
+        }
+    }
+
+    /// Writes the login to `capital.json` beside the settings, so the next start uses it.
+    pub fn save(&self) -> Result<(), String> {
+        let path = super::deriv_services::default_path()
+            .parent()
+            .map(|dir| dir.join("capital.json"))
+            .ok_or_else(|| "Cannot locate the config folder".to_owned())?;
+        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+        }
+        let text = serde_json::json!({
+            "api_key": self.api_key,
+            "identifier": self.identifier,
+            "password": self.password,
+        });
+        let bytes = serde_json::to_vec_pretty(&text).map_err(|error| error.to_string())?;
+        std::fs::write(path, bytes).map_err(|error| error.to_string())
+    }
+
     /// Reads the environment first, then `capital.json` beside the settings. A partial set is
     /// ignored rather than half-used, so a stale variable cannot shadow the file.
     pub fn load() -> Option<Self> {
@@ -107,7 +133,7 @@ struct Session {
 /// The REST session shared by the catalogue, the history and the live streams, so one login serves
 /// every request and a lapsed session is renewed once.
 pub struct CapitalApi {
-    credentials: Option<Credentials>,
+    credentials: Mutex<Option<Credentials>>,
     session: Mutex<Option<Session>>,
     agent: ureq::Agent,
 }
@@ -118,15 +144,30 @@ impl CapitalApi {
             .timeout(Duration::from_secs(20))
             .build();
         Arc::new(Self {
-            credentials,
+            credentials: Mutex::new(credentials),
             session: Mutex::new(None),
             agent,
         })
     }
 
+    /// Switches the shared session to a login the settings dialog validated.
+    pub fn set_credentials(&self, credentials: Credentials) {
+        *self
+            .credentials
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(credentials);
+        *self
+            .session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+    }
+
     /// Whether a login was configured at all, so a missing catalogue is not reported as an error.
     pub fn configured(&self) -> bool {
-        self.credentials.is_some()
+        self.credentials
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some()
     }
 
     fn login(&self, credentials: &Credentials) -> Result<Session, FeedError> {
@@ -160,6 +201,13 @@ impl CapitalApi {
 
     /// The session tokens, logging in when none is held or the last one lapsed.
     pub fn tokens(&self) -> Result<(String, String), FeedError> {
+        // Clone before taking the session lock: `set_credentials` takes both, and nesting the
+        // locks the other way round would deadlock.
+        let credentials = self
+            .credentials
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
         let mut session = self
             .session
             .lock()
@@ -168,7 +216,7 @@ impl CapitalApi {
             .as_ref()
             .is_none_or(|session| session.used.elapsed() > SESSION_TTL)
         {
-            let credentials = self.credentials.as_ref().ok_or_else(|| {
+            let credentials = credentials.as_ref().ok_or_else(|| {
                 FeedError::Other("Capital.com credentials are not set".to_owned())
             })?;
             *session = Some(self.login(credentials)?);
@@ -189,7 +237,9 @@ impl CapitalApi {
     ) -> Result<String, FeedError> {
         let credentials = self
             .credentials
-            .as_ref()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
             .ok_or_else(|| FeedError::Other("Capital.com credentials are not set".to_owned()))?;
         let mut session = self
             .session
@@ -199,7 +249,7 @@ impl CapitalApi {
             .as_ref()
             .is_none_or(|session| session.used.elapsed() > SESSION_TTL)
         {
-            *session = Some(self.login(credentials)?);
+            *session = Some(self.login(&credentials)?);
         }
         let mut url = format!("{BASE}{path}");
         if !query.is_empty() {
@@ -235,7 +285,7 @@ impl CapitalApi {
                         .map_err(|error| FeedError::Network(error.to_string()));
                 }
                 Err(ureq::Error::Status(401, _)) if attempt == 0 => {
-                    *session = Some(self.login(credentials)?);
+                    *session = Some(self.login(&credentials)?);
                 }
                 Err(error) => return Err(status_error(error)),
             }
@@ -289,6 +339,37 @@ fn status_error(error: ureq::Error) -> FeedError {
             FeedError::Other(format!("Capital.com HTTP {code}: {body}"))
         }
         ureq::Error::Transport(error) => FeedError::Network(error.to_string()),
+    }
+}
+
+/// Validates the login the settings dialog entered, then switches the shared session and the
+/// catalogue to it.
+pub struct Connector {
+    api: Arc<CapitalApi>,
+    symbols: Symbols,
+}
+
+impl Connector {
+    pub fn new(api: Arc<CapitalApi>, symbols: Symbols) -> Arc<Self> {
+        Arc::new(Self { api, symbols })
+    }
+}
+
+impl CapitalConnect for Connector {
+    fn connect(&self, login: CapitalLogin) -> Result<(), String> {
+        let credentials = Credentials::new(login.api_key, login.identifier, login.password);
+        // A throwaway session proves the login before the shared one is switched, so a typo
+        // leaves the working feed alone.
+        let probe = CapitalApi::new(Some(credentials.clone()));
+        let instruments = probe.instruments().map_err(|error| error.to_string())?;
+        credentials.save()?;
+        self.symbols.insert(instruments);
+        self.api.set_credentials(credentials);
+        Ok(())
+    }
+
+    fn connected(&self) -> bool {
+        self.api.configured()
     }
 }
 

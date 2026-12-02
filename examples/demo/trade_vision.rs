@@ -209,6 +209,8 @@ fn build_terminal(
     let deriv_symbols = catalog.deriv();
     let capital_symbols = catalog.capital();
     let capital_api = catalog.capital_api();
+    let capital_connect =
+        capital_feed::Connector::new(Arc::clone(&capital_api), capital_symbols.clone());
     let mt5 = catalog.mt5();
     let mut terminal = Terminal::new(Arc::new(CombinedFeed::new(
         SYMBOL,
@@ -223,6 +225,7 @@ fn build_terminal(
     .with_timeframe(Timeframe::Min1)
     .with_symbol_search(catalog)
     .with_symbol_recents(false)
+    .with_capital_connect(capital_connect)
     .with_quotes(Arc::new(CombinedQuotes::new(
         binance_symbols,
         deriv_symbols,

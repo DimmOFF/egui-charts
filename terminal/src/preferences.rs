@@ -43,6 +43,16 @@ pub(super) struct State {
     providers: DataProviders,
     /// Whether 2h, 4h and 7h bars align to New York session hours, staged until Ok.
     align_intraday: bool,
+    /// Whether the Capital.com login dialog is open.
+    capital_dialog: bool,
+    /// The login the dialog is entering.
+    capital_login: super::CapitalLogin,
+    /// Why the last login attempt failed, or that it is running.
+    capital_status: Option<String>,
+    /// Whether the Capital.com login succeeded.
+    capital_connected: bool,
+    /// The login result the connector is still validating.
+    capital_pending: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
 }
 
 impl Default for State {
@@ -57,6 +67,11 @@ impl Default for State {
             auto_restore: true,
             providers: DataProviders::default(),
             align_intraday: false,
+            capital_dialog: false,
+            capital_login: Default::default(),
+            capital_status: None,
+            capital_connected: false,
+            capital_pending: None,
         }
     }
 }
@@ -69,6 +84,11 @@ impl Terminal {
         self.preferences.auto_restore = self.layouts.auto_restore;
         self.preferences.providers = self.data_providers.clone();
         self.preferences.align_intraday = self.align_intraday;
+        self.preferences.capital_connected = self
+            .services
+            .capital_connect
+            .as_ref()
+            .is_some_and(|service| service.connected());
         let title = &mut self.preferences.title;
         title.clear();
         for part in &self.layouts.title_parts {
@@ -166,6 +186,125 @@ impl Terminal {
         if apply {
             self.apply_preferences();
         }
+        if !self.preferences.open {
+            self.preferences.capital_dialog = false;
+        }
+        if self.preferences.open {
+            self.capital_dialog_show(&ctx);
+        }
+    }
+
+    /// Takes the Capital.com login result once the connector finished validating it.
+    pub(super) fn preferences_poll(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.preferences.capital_pending.as_ref() else {
+            return;
+        };
+        match pending.try_recv() {
+            Ok(Ok(())) => {
+                self.preferences.capital_pending = None;
+                self.preferences.capital_connected = true;
+                self.preferences.capital_status = None;
+                self.preferences.capital_dialog = false;
+                ctx.request_repaint();
+            }
+            Ok(Err(error)) => {
+                self.preferences.capital_pending = None;
+                self.preferences.capital_status = Some(error);
+                ctx.request_repaint();
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.preferences.capital_pending = None;
+                self.preferences.capital_status =
+                    Some("The connection attempt stopped".to_owned());
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Validates the entered login off the UI thread, so a slow reply does not freeze a frame.
+    fn start_capital_connect(&mut self, ctx: &egui::Context) {
+        let Some(service) = self.services.capital_connect.clone() else {
+            return;
+        };
+        let login = self.preferences.capital_login.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(service.connect(login));
+        });
+        self.preferences.capital_pending = Some(receive);
+        self.preferences.capital_status = Some("Connecting…".to_owned());
+        ctx.request_repaint();
+    }
+
+    /// The Capital.com login dialog, over the settings window.
+    fn capital_dialog_show(&mut self, ctx: &egui::Context) {
+        let theme = ctx.active_theme().clone();
+        let busy = self.preferences.capital_pending.is_some();
+        let mut open = true;
+        let mut connect = false;
+        let mut cancel = false;
+        Modal::new("capital_connect", "Capital.com")
+            .width(420.0)
+            .dim_background(false)
+            .show(ctx, &mut open, |ui| {
+                ui.label(
+                    RichText::new(l10n::text(
+                        ui.ctx(),
+                        "Enter the API key and the account login from Capital.com. \
+                         The login is saved to config/capital.json.",
+                    ))
+                    .size(theme.text.small)
+                    .color(theme.ui.text_muted),
+                );
+                ui.add_space(theme.spacing.md);
+                egui::Grid::new("capital_login")
+                    .num_columns(2)
+                    .spacing([theme.spacing.md, theme.spacing.sm])
+                    .show(ui, |ui| {
+                        let login = &mut self.preferences.capital_login;
+                        for (label, value, password) in [
+                            ("API key", &mut login.api_key, false),
+                            ("Email", &mut login.identifier, false),
+                            ("Password", &mut login.password, true),
+                        ] {
+                            ui.label(
+                                RichText::new(l10n::text(ui.ctx(), label))
+                                    .size(theme.text.body)
+                                    .color(theme.ui.text),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(value)
+                                    .password(password)
+                                    .desired_width(240.0),
+                            );
+                            ui.end_row();
+                        }
+                    });
+                if let Some(status) = &self.preferences.capital_status {
+                    ui.add_space(theme.spacing.sm);
+                    ui.label(
+                        RichText::new(l10n::text(ui.ctx(), status))
+                            .size(theme.text.small)
+                            .color(theme.ui.text_muted),
+                    );
+                }
+                let (ok, no) = DialogFooter::new("Connect")
+                    .secondary("Cancel")
+                    .primary_enabled(!busy)
+                    .show(ui);
+                connect = ok;
+                cancel = no;
+            });
+        if cancel {
+            open = false;
+        }
+        if connect {
+            self.start_capital_connect(ctx);
+        }
+        self.preferences.capital_dialog = open;
     }
 
     /// Writes the staged choices into the terminal, which the settings keep.
@@ -245,6 +384,9 @@ impl Terminal {
             .color(theme.ui.text_muted),
         );
         ui.add_space(theme.spacing.lg);
+        let connectable = self.services.capital_connect.is_some();
+        let connected = self.preferences.capital_connected;
+        let mut connect = false;
         let providers = &mut self.preferences.providers;
         checkbox(ui, &mut providers.deriv, DATA_PROVIDERS[0]);
         ui.add_space(theme.spacing.sm);
@@ -252,7 +394,20 @@ impl Terminal {
         ui.add_space(theme.spacing.sm);
         checkbox(ui, &mut providers.mt5, DATA_PROVIDERS[2]);
         ui.add_space(theme.spacing.sm);
-        checkbox(ui, &mut providers.capital, DATA_PROVIDERS[3]);
+        ui.horizontal(|ui| {
+            checkbox(ui, &mut providers.capital, DATA_PROVIDERS[3]);
+            if connectable {
+                if connected {
+                    ui.label(
+                        RichText::new(l10n::text(ui.ctx(), "Connected"))
+                            .size(theme.text.body)
+                            .color(theme.ui.accent),
+                    );
+                } else if ui.button(l10n::text(ui.ctx(), "Connect")).clicked() {
+                    connect = true;
+                }
+            }
+        });
         ui.add_space(theme.spacing.sm);
         ui.horizontal(|ui| {
             ui.label(
@@ -284,6 +439,10 @@ impl Terminal {
             .size(theme.text.small)
             .color(theme.ui.text_muted),
         );
+        if connect {
+            self.preferences.capital_dialog = true;
+            self.preferences.capital_status = None;
+        }
     }
 
     fn preferences_tabs(&mut self, ui: &mut Ui) {
@@ -496,5 +655,76 @@ mod tests {
         terminal.apply_preferences();
         assert!(terminal.align_intraday);
         assert!(terminal.user_settings().align_intraday);
+    }
+
+    struct TestConnect(Result<(), String>);
+
+    impl crate::CapitalConnect for TestConnect {
+        fn connect(&self, _login: crate::CapitalLogin) -> Result<(), String> {
+            self.0.clone()
+        }
+    }
+
+    fn wait_for_connect(terminal: &mut Terminal) {
+        let ctx = egui::Context::default();
+        for _ in 0..200 {
+            terminal.preferences_poll(&ctx);
+            if terminal.preferences.capital_pending.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the connector did not answer");
+    }
+
+    #[test]
+    fn a_capital_login_replaces_the_connect_button_with_connected() {
+        let mut terminal = Terminal::new(Arc::new(TestFeed));
+        terminal.services.capital_connect = Some(Arc::new(TestConnect(Ok(()))));
+        terminal.preferences.capital_dialog = true;
+        terminal.preferences.capital_login = crate::CapitalLogin {
+            api_key: "key".into(),
+            identifier: "email".into(),
+            password: "secret".into(),
+        };
+        terminal.start_capital_connect(&egui::Context::default());
+        assert!(terminal.preferences.capital_status.is_some());
+        wait_for_connect(&mut terminal);
+        assert!(terminal.preferences.capital_connected);
+        assert!(!terminal.preferences.capital_dialog, "the dialog closes on success");
+        assert!(terminal.preferences.capital_status.is_none());
+    }
+
+    #[test]
+    fn a_saved_capital_login_opens_the_settings_as_connected() {
+        struct Saved;
+        impl crate::CapitalConnect for Saved {
+            fn connect(&self, _login: crate::CapitalLogin) -> Result<(), String> {
+                Ok(())
+            }
+            fn connected(&self) -> bool {
+                true
+            }
+        }
+        let mut terminal = Terminal::new(Arc::new(TestFeed));
+        terminal.services.capital_connect = Some(Arc::new(Saved));
+        terminal.preferences_open();
+        assert!(terminal.preferences.capital_connected);
+    }
+
+    #[test]
+    fn a_rejected_capital_login_keeps_the_dialog_with_the_reason() {
+        let mut terminal = Terminal::new(Arc::new(TestFeed));
+        terminal.services.capital_connect =
+            Some(Arc::new(TestConnect(Err("Wrong password".into()))));
+        terminal.preferences.capital_dialog = true;
+        terminal.start_capital_connect(&egui::Context::default());
+        wait_for_connect(&mut terminal);
+        assert!(!terminal.preferences.capital_connected);
+        assert!(terminal.preferences.capital_dialog);
+        assert_eq!(
+            terminal.preferences.capital_status.as_deref(),
+            Some("Wrong password")
+        );
     }
 }

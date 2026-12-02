@@ -48,7 +48,7 @@ mod trading;
 pub use action::Action;
 pub use panels::MarketPanels;
 pub use preferences::DATA_PROVIDERS;
-pub use services::{ExportContents, ExportFile};
+pub use services::{CapitalConnect, CapitalLogin, ExportContents, ExportFile};
 
 use egui_charts::data::Datafeed;
 use egui_charts::model::Timeframe;
@@ -309,6 +309,12 @@ impl Terminal {
     /// Fills the chats panel from `service`.
     pub fn with_chats(mut self, service: Arc<dyn Chats>) -> Self {
         self.services.chats = Some(service);
+        self
+    }
+
+    /// Validates Capital.com logins entered in App Settings and switches the feed to them.
+    pub fn with_capital_connect(mut self, service: Arc<dyn CapitalConnect>) -> Self {
+        self.services.capital_connect = Some(service);
         self
     }
 

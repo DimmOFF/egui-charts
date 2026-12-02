@@ -9,6 +9,25 @@ use egui_charts::ui::trading::BrokerTile;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// A Capital.com login entered in App Settings.
+#[derive(Clone, Debug, Default)]
+pub struct CapitalLogin {
+    pub api_key: String,
+    pub identifier: String,
+    pub password: String,
+}
+
+/// Validates a Capital.com login and switches the feed to it. Called off the UI thread.
+pub trait CapitalConnect: Send + Sync {
+    /// Saves and applies `login`, or returns why it was rejected.
+    fn connect(&self, login: CapitalLogin) -> Result<(), String>;
+
+    /// Whether a saved login is already in use, so the dialog opens as connected.
+    fn connected(&self) -> bool {
+        false
+    }
+}
+
 /// A finished export, for the host to save. The library writes no files.
 #[derive(Clone, Debug)]
 pub struct ExportFile {
@@ -47,6 +66,7 @@ pub(super) struct Services {
     pub(super) quotes: Option<Arc<dyn Quotes>>,
     pub(super) notifications: Option<Arc<dyn Notifications>>,
     pub(super) chats: Option<Arc<dyn Chats>>,
+    pub(super) capital_connect: Option<Arc<dyn CapitalConnect>>,
     pub(super) export_formats: &'static [ExportFormat],
     pub(super) save: Option<Save>,
     pub(super) sounds: Vec<String>,

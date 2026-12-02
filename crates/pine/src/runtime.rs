@@ -226,7 +226,7 @@ struct SecuritySlot {
     /// The current bucket key on the chart, or the source history's first bar time when the
     /// series comes from another symbol, so a reload starts it over.
     key: Option<i64>,
-    ta: HashMap<NodeId, TaState>,
+    ta: HashMap<(NodeId, u64), TaState>,
     /// The script variables the request's expression can read, found on its first evaluation.
     /// Only they are copied from the chart's own state, since a request over bars reads none.
     referenced: Option<SecurityVars>,
@@ -259,7 +259,7 @@ pub struct Evaluator<'a> {
     locals: Vec<HashMap<String, Value>>,
     functions: HashMap<&'a str, &'a Function>,
     types: HashMap<&'a str, &'a TypeDecl>,
-    ta: HashMap<NodeId, TaState>,
+    ta: HashMap<(NodeId, u64), TaState>,
     plots: Vec<PlotSlot>,
     plot_at: HashMap<NodeId, usize>,
     candles: Vec<PlotCandle>,
@@ -1946,7 +1946,7 @@ impl<'a> Evaluator<'a> {
             let bar = self.bars[self.bar].clone();
             let values: Vec<Value> = args.iter().map(|arg| self.eval(&arg.value)).collect();
             let values = ta_arguments(rest, args, values);
-            let state = self.ta.entry(id).or_default();
+            let state = self.ta.entry((id, self.call_path())).or_default();
             return match builtins::ta(rest, state, &values, &bar) {
                 Some(value) => value,
                 None => self.unsupported(line, &name),
@@ -1972,7 +1972,7 @@ impl<'a> Evaluator<'a> {
             if rest == "sum" {
                 let bar = self.bars[self.bar].clone();
                 let values = ta_arguments(rest, args, values);
-                let state = self.ta.entry(id).or_default();
+                let state = self.ta.entry((id, self.call_path())).or_default();
                 return builtins::ta(rest, state, &values, &bar).unwrap_or(Value::Na);
             }
             return match builtins::math(rest, &values) {
@@ -2788,6 +2788,15 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
+    }
+
+    /// The functions running around this point, folded into one id: a series inside a function is
+    /// kept per call path, so two calls of the same function do not share `ta` state.
+    fn call_path(&self) -> u64 {
+        self.call_sites.iter().fold(0, |path, site| {
+            path.wrapping_mul(0x100_0000_01b3)
+                .wrapping_add(*site as u64 + 1)
+        })
     }
 
     fn call_function(
@@ -5585,6 +5594,28 @@ plot(g(2))
         assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
         assert_eq!(output.plots[0].values, [1.0, 1.0, 0.0, 0.0, 0.0]);
         assert_eq!(output.plots[1].values, [1.0, 1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_series_in_a_function_keeps_state_per_call_site() {
+        // Pine gives every call site of a function its own series, so the two timeframes below
+        // change on their own boundaries instead of reading each other's history.
+        let output = run_bars(
+            "indicator(\"T\")\nf(tf) =>\n    ta.change(time(tf)) > 0 ? 1 : 0\nplot(f(\"5\"))\nplot(f(\"15\"))\n",
+            minute_bars(31),
+        );
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let changed = |plot: usize| {
+            output.plots[plot]
+                .values
+                .iter()
+                .enumerate()
+                .filter(|(_, value)| **value == 1.0)
+                .map(|(bar, _)| bar)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(changed(0), [5, 10, 15, 20, 25, 30]);
+        assert_eq!(changed(1), [15, 30]);
     }
 
     #[test]

@@ -30,7 +30,18 @@ const PARTS: [TabTitlePart; 5] = [
 ];
 
 /// The data providers the settings gate, as their switches and the symbol search name them.
-pub const DATA_PROVIDERS: [&str; 4] = ["Deriv", "Binance", "MT5 Bridge", "Capital.com"];
+/// The first four keep the positions the catalogues already use.
+pub const DATA_PROVIDERS: [&str; 9] = [
+    "Deriv",
+    "Binance",
+    "MT5 Bridge",
+    "Capital.com",
+    "OANDA",
+    "Bybit",
+    "OKX",
+    "Alpaca",
+    "FXCM",
+];
 
 pub(super) struct State {
     pub(super) open: bool,
@@ -405,34 +416,16 @@ impl Terminal {
         let mut providers = self.preferences.providers.clone();
         let capital_before = providers.capital;
         let mut open_form = false;
-        checkbox(ui, &mut providers.deriv, DATA_PROVIDERS[0]);
-        ui.add_space(theme.spacing.sm);
+
+        provider_group(ui, &theme, "Crypto");
         checkbox(ui, &mut providers.binance, DATA_PROVIDERS[1]);
         ui.add_space(theme.spacing.sm);
-        checkbox(ui, &mut providers.mt5, DATA_PROVIDERS[2]);
+        checkbox(ui, &mut providers.bybit, DATA_PROVIDERS[5]);
         ui.add_space(theme.spacing.sm);
-        ui.horizontal(|ui| {
-            checkbox(ui, &mut providers.capital, DATA_PROVIDERS[3]);
-            if connectable {
-                if connected {
-                    ui.label(
-                        RichText::new(l10n::text(ui.ctx(), "Connected"))
-                            .size(theme.text.body)
-                            .color(theme.ui.accent),
-                    );
-                } else if ui.button(l10n::text(ui.ctx(), "Connect")).clicked() {
-                    open_form = true;
-                }
-            }
-        });
-        // Turning the provider on without a saved login asks for one; with a saved login it just
-        // starts using it.
-        if !capital_before && providers.capital && !connected {
-            open_form = true;
-        }
-        if !providers.capital {
-            self.preferences.capital_dialog = false;
-        }
+        checkbox(ui, &mut providers.okx, DATA_PROVIDERS[6]);
+
+        provider_group(ui, &theme, "Local (MT5)");
+        checkbox(ui, &mut providers.mt5, DATA_PROVIDERS[2]);
         ui.add_space(theme.spacing.sm);
         ui.horizontal(|ui| {
             ui.label(
@@ -460,6 +453,47 @@ impl Terminal {
             RichText::new(l10n::text(
                 ui.ctx(),
                 "Used until live quotes measure the broker's clock.",
+            ))
+            .size(theme.text.small)
+            .color(theme.ui.text_muted),
+        );
+
+        provider_group(ui, &theme, "Brokers");
+        checkbox(ui, &mut providers.deriv, DATA_PROVIDERS[0]);
+        ui.add_space(theme.spacing.sm);
+        ui.horizontal(|ui| {
+            checkbox(ui, &mut providers.capital, DATA_PROVIDERS[3]);
+            if connectable {
+                if connected {
+                    ui.label(
+                        RichText::new(l10n::text(ui.ctx(), "Connected"))
+                            .size(theme.text.body)
+                            .color(theme.ui.accent),
+                    );
+                } else if ui.button(l10n::text(ui.ctx(), "Connect")).clicked() {
+                    open_form = true;
+                }
+            }
+        });
+        // Turning the provider on without a saved login asks for one; with a saved login it just
+        // starts using it.
+        if !capital_before && providers.capital && !connected {
+            open_form = true;
+        }
+        if !providers.capital {
+            self.preferences.capital_dialog = false;
+        }
+        ui.add_space(theme.spacing.sm);
+        checkbox(ui, &mut providers.oanda, DATA_PROVIDERS[4]);
+        ui.add_space(theme.spacing.sm);
+        checkbox(ui, &mut providers.alpaca, DATA_PROVIDERS[7]);
+        ui.add_space(theme.spacing.sm);
+        checkbox(ui, &mut providers.fxcm, DATA_PROVIDERS[8]);
+        ui.add_space(theme.spacing.sm);
+        ui.label(
+            RichText::new(l10n::text(
+                ui.ctx(),
+                "OANDA, Alpaca and FXCM read their login from config/ or the environment.",
             ))
             .size(theme.text.small)
             .color(theme.ui.text_muted),
@@ -546,6 +580,17 @@ fn part_label(part: TabTitlePart) -> &'static str {
         TabTitlePart::LayoutName => "Layout name",
         _ => "Unknown",
     }
+}
+
+/// A heading over a group of provider switches.
+fn provider_group(ui: &mut Ui, theme: &Theme, label: &str) {
+    ui.add_space(theme.spacing.md);
+    ui.label(
+        RichText::new(l10n::text(ui.ctx(), label))
+            .size(theme.text.title)
+            .color(theme.ui.text),
+    );
+    ui.add_space(theme.spacing.sm);
 }
 
 /// An MT5 clock offset in minutes as a UTC label, or `Auto` when it is measured.

@@ -22,6 +22,16 @@ pub struct DataProviders {
     pub mt5: bool,
     /// Capital.com's REST and WebSocket market data.
     pub capital: bool,
+    /// OANDA's v20 REST and pricing stream.
+    pub oanda: bool,
+    /// Bybit's public spot and perpetual market data.
+    pub bybit: bool,
+    /// OKX's public spot and swap market data.
+    pub okx: bool,
+    /// Alpaca's market data API.
+    pub alpaca: bool,
+    /// FXCM's historical candles from its public files.
+    pub fxcm: bool,
     /// The MT5 broker's clock offset from UTC in minutes, or `None` to measure it from live
     /// quotes. A terminal started while the market is closed has no live quote to measure, and
     /// its bars would otherwise be stamped hours off.
@@ -35,6 +45,11 @@ impl Default for DataProviders {
             binance: true,
             mt5: true,
             capital: false,
+            oanda: false,
+            bybit: false,
+            okx: false,
+            alpaca: false,
+            fxcm: false,
             mt5_utc_offset_minutes: None,
         }
     }

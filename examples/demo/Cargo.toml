@@ -52,6 +52,8 @@ webpki-roots = "1.0.7"
 # Binance klines are a plain REST call; the quotes and ticks come over WebSocket.
 # `gzip` shrinks `exchangeInfo` from 18 MB to about 0.3 MB on the wire.
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
+# FXCM's public candle files are gzipped CSV.
+flate2 = "1"
 # The assembled terminal: toolbars, panels, dialogs and a chart on the same feed.
 egui-charts-terminal = { path = "../../terminal" }
 # MetaTrader 5 over the terminal's local named pipe, without the Python package.

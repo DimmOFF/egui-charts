@@ -6,8 +6,12 @@
 // The release build is a window, not a console application. Debug keeps the console for its logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[path = "alpaca_feed.rs"]
+mod alpaca_feed;
 #[path = "binance_feed.rs"]
 mod binance_feed;
+#[path = "bybit_feed.rs"]
+mod bybit_feed;
 #[path = "capital_feed.rs"]
 mod capital_feed;
 #[path = "catalog.rs"]
@@ -18,10 +22,16 @@ mod combined;
 mod deriv_feed;
 #[path = "deriv_services.rs"]
 mod deriv_services;
+#[path = "fxcm_feed.rs"]
+mod fxcm_feed;
 #[path = "luxalgo.rs"]
 mod luxalgo;
 #[path = "mt5_feed.rs"]
 mod mt5_feed;
+#[path = "oanda_feed.rs"]
+mod oanda_feed;
+#[path = "okx_feed.rs"]
+mod okx_feed;
 #[path = "providers.rs"]
 mod providers;
 
@@ -99,7 +109,7 @@ fn main() -> eframe::Result {
     let mut deadline: Option<std::time::Instant> = None;
     let mut scale_off = false;
     eframe::run_ui_native(
-        "TradeVision: Deriv + Binance + MT5 + Capital.com",
+        "TradeVision: multi-venue terminal",
         options,
         move |ui, _frame| {
             // The factory captures the frame context when it is built, and scripts added from
@@ -232,32 +242,22 @@ fn build_terminal(
     providers: Providers,
     factory: egui_charts::studies::IndicatorFactory,
 ) -> Terminal {
-    let binance_symbols = catalog.binance();
-    let deriv_symbols = catalog.deriv();
     let capital_symbols = catalog.capital();
     let capital_api = catalog.capital_api();
     let capital_connect =
         capital_feed::Connector::new(Arc::clone(&capital_api), capital_symbols.clone());
-    let mt5 = catalog.mt5();
     let mut terminal = Terminal::new(Arc::new(CombinedFeed::new(
         SYMBOL,
-        deriv_symbols.clone(),
-        binance_symbols.clone(),
-        capital_symbols,
-        Arc::clone(&capital_api),
-        Arc::clone(&mt5),
+        &catalog,
         providers.clone(),
     )))
     .with_symbol(SYMBOL)
     .with_timeframe(Timeframe::Min1)
-    .with_symbol_search(catalog)
+    .with_symbol_search(catalog.clone())
     .with_symbol_recents(false)
     .with_capital_connect(capital_connect)
     .with_quotes(Arc::new(CombinedQuotes::new(
-        binance_symbols,
-        deriv_symbols,
-        capital_api,
-        mt5,
+        &catalog,
         providers,
     )))
     .with_alerts(Arc::new(AlertEngine::new()))

@@ -1045,6 +1045,7 @@ dependencies = [
  "egui-charts-terminal",
  "egui_extras",
  "ehttp",
+ "flate2",
  "futures-util",
  "image",
  "log",

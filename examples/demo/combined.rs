@@ -1,5 +1,6 @@
 //! One feed and one quote stream over every venue: the Binance catalogue goes to Binance, the MT5
-//! catalogue to the local terminal, every other symbol to Deriv.
+//! catalogue to the local terminal, a prefixed symbol to the venue its prefix names and every
+//! other symbol to Deriv.
 
 use std::sync::Arc;
 
@@ -9,12 +10,17 @@ use egui_charts::data::{
 use egui_charts::model::{Instrument, Quote};
 use egui_charts::services::{DataProviders, Events, Quotes};
 
+use super::alpaca_feed::{AlpacaFeed, AlpacaQuotes, is_alpaca};
 use super::binance_feed::{BinanceFeed, BinanceQuotes, is_futures};
+use super::bybit_feed::{BybitFeed, BybitQuotes, is_bybit};
 use super::capital_feed::{CapitalApi, CapitalFeed, CapitalQuotes, is_capital};
-use super::catalog::Symbols;
+use super::catalog::{Catalog, Symbols};
 use super::deriv_feed::{DerivFeed, TIMEFRAMES};
 use super::deriv_services::DerivQuotes;
+use super::fxcm_feed::{FxcmFeed, is_fxcm};
 use super::mt5_feed::{Mt5Feed, Mt5Link, Mt5Quotes};
+use super::oanda_feed::{OandaFeed, OandaQuotes, is_oanda};
+use super::okx_feed::{OkxFeed, OkxQuotes, is_okx};
 use super::providers::Providers;
 
 /// Whether `symbol` trades on Binance: in its catalogue, or a futures pair before the catalogue
@@ -30,6 +36,11 @@ pub enum Venue {
     Capital,
     Mt5,
     Deriv,
+    Oanda,
+    Bybit,
+    Okx,
+    Alpaca,
+    Fxcm,
 }
 
 impl Venue {
@@ -40,6 +51,11 @@ impl Venue {
             Self::Capital => "Capital.com",
             Self::Mt5 => "MT5 Bridge",
             Self::Deriv => "Deriv",
+            Self::Oanda => "OANDA",
+            Self::Bybit => "Bybit",
+            Self::Okx => "OKX",
+            Self::Alpaca => "Alpaca",
+            Self::Fxcm => "FXCM",
         }
     }
 }
@@ -51,12 +67,17 @@ fn venue_enabled(venue: Venue, providers: &DataProviders) -> bool {
         Venue::Capital => providers.capital,
         Venue::Mt5 => providers.mt5,
         Venue::Deriv => providers.deriv,
+        Venue::Oanda => providers.oanda,
+        Venue::Bybit => providers.bybit,
+        Venue::Okx => providers.okx,
+        Venue::Alpaca => providers.alpaca,
+        Venue::Fxcm => providers.fxcm,
     }
 }
 
 /// The venue that serves a symbol. Binance wins because its catalogue is the one a saved symbol
-/// usually comes from; a symbol the loaded catalogues do not know goes to MT5, which answers that
-/// the terminal is off instead of Deriv's `InvalidSymbol`.
+/// usually comes from; a symbol the loaded catalogues do not know goes to MT5, which answers
+/// that the terminal is off instead of Deriv's `InvalidSymbol`.
 fn venue_for(on_binance: bool, on_deriv: bool, deriv_known: bool, on_mt5: bool) -> Venue {
     if on_binance {
         Venue::Binance
@@ -72,10 +93,25 @@ fn venue_for(on_binance: bool, on_deriv: bool, deriv_known: bool, on_mt5: bool) 
 
 /// The venue of `symbol`, asking the terminal only when its catalogue cannot answer.
 fn venue(symbol: &str, binance: &Symbols, deriv: &Symbols, mt5: &Mt5Link) -> Venue {
-    // The prefix is the whole answer, so a Capital.com symbol is routed even before its catalogue
+    // The prefix is the whole answer, so a prefixed symbol is routed even before its catalogue
     // loads and cannot be taken for another venue's instrument of the same name.
     if is_capital(symbol) {
         return Venue::Capital;
+    }
+    if is_oanda(symbol) {
+        return Venue::Oanda;
+    }
+    if is_bybit(symbol) {
+        return Venue::Bybit;
+    }
+    if is_okx(symbol) {
+        return Venue::Okx;
+    }
+    if is_alpaca(symbol) {
+        return Venue::Alpaca;
+    }
+    if is_fxcm(symbol) {
+        return Venue::Fxcm;
     }
     let on_binance = on_binance(binance, symbol);
     let deriv_known = !deriv.is_empty();
@@ -88,6 +124,11 @@ pub struct CombinedFeed {
     deriv: DerivFeed,
     binance: BinanceFeed,
     capital: CapitalFeed,
+    oanda: OandaFeed,
+    bybit: BybitFeed,
+    okx: OkxFeed,
+    alpaca: AlpacaFeed,
+    fxcm: FxcmFeed,
     mt5: Mt5Feed,
     /// The Binance catalogue, filled when the symbol search loads it.
     binance_symbols: Symbols,
@@ -99,19 +140,20 @@ pub struct CombinedFeed {
 
 impl CombinedFeed {
     /// A feed whose Deriv requests default to `deriv_symbol`.
-    pub fn new(
-        deriv_symbol: impl Into<String>,
-        deriv_symbols: Symbols,
-        binance_symbols: Symbols,
-        capital_symbols: Symbols,
-        capital_api: Arc<CapitalApi>,
-        mt5: Arc<Mt5Link>,
-        providers: Providers,
-    ) -> Self {
+    pub fn new(deriv_symbol: impl Into<String>, catalog: &Catalog, providers: Providers) -> Self {
+        let binance_symbols = catalog.binance();
+        let deriv_symbols = catalog.deriv();
+        let capital_api = catalog.capital_api();
+        let mt5 = catalog.mt5();
         Self {
             deriv: DerivFeed::new(deriv_symbol, deriv_symbols.clone()),
             binance: BinanceFeed::new(binance_symbols.clone()),
-            capital: CapitalFeed::new(capital_symbols, Arc::clone(&capital_api)),
+            capital: CapitalFeed::new(catalog.capital(), Arc::clone(&capital_api)),
+            oanda: OandaFeed::new(catalog.oanda(), catalog.oanda_api()),
+            bybit: BybitFeed::new(catalog.bybit()),
+            okx: OkxFeed::new(catalog.okx()),
+            alpaca: AlpacaFeed::new(catalog.alpaca(), catalog.alpaca_api()),
+            fxcm: FxcmFeed::new(catalog.fxcm(), catalog.fxcm_api()),
             mt5: Mt5Feed::new(Arc::clone(&mt5)),
             binance_symbols,
             deriv_symbols,
@@ -150,6 +192,13 @@ impl Datafeed for CombinedFeed {
                 "Binance".to_owned(),
                 "Binance Futures".to_owned(),
                 "Capital.com".to_owned(),
+                "OANDA".to_owned(),
+                "Bybit".to_owned(),
+                "Bybit Futures".to_owned(),
+                "OKX".to_owned(),
+                "OKX Swap".to_owned(),
+                "Alpaca".to_owned(),
+                "FXCM".to_owned(),
                 "MT5".to_owned(),
             ])
             .with_symbol_types([
@@ -157,6 +206,8 @@ impl Datafeed for CombinedFeed {
                 egui_charts::model::SymbolType::Forex,
                 egui_charts::model::SymbolType::Crypto,
                 egui_charts::model::SymbolType::Commodity,
+                egui_charts::model::SymbolType::Stock,
+                egui_charts::model::SymbolType::Fund,
             ])));
     }
 
@@ -164,6 +215,11 @@ impl Datafeed for CombinedFeed {
         match self.venue(symbol) {
             Ok(Venue::Binance) => self.binance.resolve(symbol, reply),
             Ok(Venue::Capital) => self.capital.resolve(symbol, reply),
+            Ok(Venue::Oanda) => self.oanda.resolve(symbol, reply),
+            Ok(Venue::Bybit) => self.bybit.resolve(symbol, reply),
+            Ok(Venue::Okx) => self.okx.resolve(symbol, reply),
+            Ok(Venue::Alpaca) => self.alpaca.resolve(symbol, reply),
+            Ok(Venue::Fxcm) => self.fxcm.resolve(symbol, reply),
             Ok(Venue::Mt5) => self.mt5.resolve(symbol, reply),
             Ok(Venue::Deriv) => self.deriv.resolve(symbol, reply),
             Err(error) => {
@@ -184,6 +240,11 @@ impl Datafeed for CombinedFeed {
         match venue {
             Venue::Binance => self.binance.history(request, reply),
             Venue::Capital => self.capital.history(request, reply),
+            Venue::Oanda => self.oanda.history(request, reply),
+            Venue::Bybit => self.bybit.history(request, reply),
+            Venue::Okx => self.okx.history(request, reply),
+            Venue::Alpaca => self.alpaca.history(request, reply),
+            Venue::Fxcm => self.fxcm.history(request, reply),
             Venue::Mt5 => self.mt5.history(request, reply),
             Venue::Deriv => self.deriv.history(request, reply),
         }
@@ -193,6 +254,12 @@ impl Datafeed for CombinedFeed {
         match self.venue(&subscription.symbol) {
             Ok(Venue::Binance) => self.binance.subscribe(subscription),
             Ok(Venue::Capital) => self.capital.subscribe(subscription),
+            Ok(Venue::Oanda) => self.oanda.subscribe(subscription),
+            Ok(Venue::Bybit) => self.bybit.subscribe(subscription),
+            Ok(Venue::Okx) => self.okx.subscribe(subscription),
+            Ok(Venue::Alpaca) => self.alpaca.subscribe(subscription),
+            // FXCM publishes no live stream from its public files.
+            Ok(Venue::Fxcm) => {}
             Ok(Venue::Mt5) => self.mt5.subscribe(subscription),
             Ok(Venue::Deriv) => self.deriv.subscribe(subscription),
             Err(error) => eprintln!("No live data for {}: {error}", subscription.symbol),
@@ -205,6 +272,10 @@ pub struct CombinedQuotes {
     deriv: DerivQuotes,
     binance: BinanceQuotes,
     capital: CapitalQuotes,
+    oanda: OandaQuotes,
+    bybit: BybitQuotes,
+    okx: OkxQuotes,
+    alpaca: AlpacaQuotes,
     mt5: Mt5Quotes,
     binance_symbols: Symbols,
     deriv_symbols: Symbols,
@@ -213,21 +284,20 @@ pub struct CombinedQuotes {
 }
 
 impl CombinedQuotes {
-    pub fn new(
-        binance_symbols: Symbols,
-        deriv_symbols: Symbols,
-        capital_api: Arc<CapitalApi>,
-        mt5: Arc<Mt5Link>,
-        providers: Providers,
-    ) -> Self {
+    pub fn new(catalog: &Catalog, providers: Providers) -> Self {
+        let capital_api: Arc<CapitalApi> = catalog.capital_api();
         Self {
             deriv: DerivQuotes,
             binance: BinanceQuotes,
             capital: CapitalQuotes::new(capital_api),
-            mt5: Mt5Quotes::new(Arc::clone(&mt5)),
-            binance_symbols,
-            deriv_symbols,
-            mt5_link: mt5,
+            oanda: OandaQuotes::new(catalog.oanda_api()),
+            bybit: BybitQuotes,
+            okx: OkxQuotes,
+            alpaca: AlpacaQuotes::new(catalog.alpaca_api()),
+            mt5: Mt5Quotes::new(catalog.mt5()),
+            binance_symbols: catalog.binance(),
+            deriv_symbols: catalog.deriv(),
+            mt5_link: catalog.mt5(),
             providers,
         }
     }
@@ -248,6 +318,10 @@ impl Quotes for CombinedQuotes {
     fn subscribe(&self, symbols: &[String], events: Events<(String, Quote)>) {
         let mut mt5 = Vec::new();
         let mut capital = Vec::new();
+        let mut oanda = Vec::new();
+        let mut bybit = Vec::new();
+        let mut okx = Vec::new();
+        let mut alpaca = Vec::new();
         for symbol in symbols {
             let Some(venue) = self.venue(symbol) else {
                 continue;
@@ -257,15 +331,33 @@ impl Quotes for CombinedQuotes {
                     .binance
                     .subscribe(std::slice::from_ref(symbol), events.clone()),
                 Venue::Capital => capital.push(symbol.clone()),
+                Venue::Oanda => oanda.push(symbol.clone()),
+                Venue::Bybit => bybit.push(symbol.clone()),
+                Venue::Okx => okx.push(symbol.clone()),
+                Venue::Alpaca => alpaca.push(symbol.clone()),
                 Venue::Mt5 => mt5.push(symbol.clone()),
                 Venue::Deriv => self
                     .deriv
                     .subscribe(std::slice::from_ref(symbol), events.clone()),
+                // FXCM publishes no live stream from its public files.
+                Venue::Fxcm => {}
             }
         }
-        // One stream serves every Capital.com quote, as one subscription takes up to 40 epics.
+        // One stream serves every quote of a venue that batches them.
         if !capital.is_empty() {
             self.capital.subscribe(&capital, events.clone());
+        }
+        if !oanda.is_empty() {
+            self.oanda.subscribe(&oanda, events.clone());
+        }
+        if !bybit.is_empty() {
+            self.bybit.subscribe(&bybit, events.clone());
+        }
+        if !okx.is_empty() {
+            self.okx.subscribe(&okx, events.clone());
+        }
+        if !alpaca.is_empty() {
+            self.alpaca.subscribe(&alpaca, events.clone());
         }
         // One terminal connection serves every MT5 quote, so they go together.
         if !mt5.is_empty() {
@@ -302,6 +394,15 @@ mod tests {
             !venue_enabled(Venue::Capital, &providers),
             "Capital.com starts off"
         );
+        for venue in [
+            Venue::Oanda,
+            Venue::Bybit,
+            Venue::Okx,
+            Venue::Alpaca,
+            Venue::Fxcm,
+        ] {
+            assert!(!venue_enabled(venue, &providers), "{venue:?} starts off");
+        }
         providers.capital = true;
         assert!(venue_enabled(Venue::Capital, &providers));
         providers.binance = false;
@@ -314,5 +415,19 @@ mod tests {
         providers.mt5 = false;
         assert!(!venue_enabled(Venue::Deriv, &providers));
         assert!(!venue_enabled(Venue::Mt5, &providers));
+        providers.oanda = true;
+        providers.bybit = true;
+        providers.okx = true;
+        providers.alpaca = true;
+        providers.fxcm = true;
+        for venue in [
+            Venue::Oanda,
+            Venue::Bybit,
+            Venue::Okx,
+            Venue::Alpaca,
+            Venue::Fxcm,
+        ] {
+            assert!(venue_enabled(venue, &providers), "{venue:?}");
+        }
     }
 }

@@ -1392,6 +1392,29 @@ mod tests {
         let rect = place(&mut manager, DrawingToolType::Rect);
         assert_eq!((rect.color, rect.fill_color), ([9, 9, 9, 255], None));
 
+        // Where a drawing shows is its own: a saved style cannot hide the next drawing.
+        let mut filtered = Drawing::new(0, DrawingToolType::Rect);
+        filtered.timeframe_visibility =
+            crate::drawings::TimeframeVisibility::specific(&["5min"]);
+        let template = crate::drawings::DrawingTemplate::from_drawing(&filtered);
+        assert!(template.settings.timeframe_visibility.is_visible_on("1h"));
+        manager
+            .tool_defaults
+            .insert(DrawingToolType::Rect, template);
+        assert!(
+            place(&mut manager, DrawingToolType::Rect)
+                .timeframe_visibility
+                .is_visible_on("1h")
+        );
+        // A style saved before this change may still name intervals.
+        let mut old =
+            crate::drawings::DrawingTemplate::from_drawing(&Drawing::new(0, DrawingToolType::Rect));
+        old.settings.timeframe_visibility =
+            crate::drawings::TimeframeVisibility::specific(&["5min"]);
+        let mut next = Drawing::new(1, DrawingToolType::Rect);
+        old.apply_to(&mut next).unwrap();
+        assert!(next.timeframe_visibility.is_visible_on("1h"));
+
         // Closure belongs to the outline, so a saved default cannot close a new polyline.
         let mut closed = Drawing::new(0, DrawingToolType::Polyline);
         closed.closed = true;

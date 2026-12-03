@@ -210,6 +210,12 @@ impl Terminal {
                     let manager = chart.drawings_mut();
                     manager.tool_defaults = defaults.clone();
                     manager.tool_current = current.clone();
+                    manager.options.magnet_mode = settings.magnet_mode;
+                    manager.options.strong_magnet = settings.strong_magnet;
+                    manager.update_snap_options();
+                    if settings.magnet_mode {
+                        chart.set_crosshair_mode(CrosshairMode::Magnet);
+                    }
                 }
                 let colors = settings
                     .drawing_colors
@@ -236,6 +242,8 @@ impl Terminal {
                     toolbar.floating_pos.map(|pos| (pos.x, pos.y));
                 settings.drawing_favorites_anchored_bottom = toolbar.floating_anchored_bottom;
                 settings.magnet_hint_dismissed = toolbar.magnet_hint_dismissed;
+                settings.magnet_mode = self.chart().drawings().options.magnet_mode;
+                settings.strong_magnet = self.chart().drawings().options.strong_magnet;
                 settings.drawing_defaults =
                     templates_to_settings(&self.chart().drawings().tool_defaults);
                 settings.drawing_current =
@@ -1827,6 +1835,33 @@ mod tests {
                 6.0
             );
         }
+    }
+
+    #[test]
+    fn the_magnet_state_survives_a_restart() {
+        use super::super::test_support::MemoryStorage;
+        let storage = Arc::new(MemoryStorage::default());
+        let mut terminal = Terminal::new(Arc::new(TestFeed))
+            .with_symbol("AAPL")
+            .with_storage(storage.clone());
+        for _ in 0..6 {
+            frame(&mut terminal, SIZE, vec![]);
+        }
+        run(
+            &mut terminal,
+            DrawingToolbarAction::SetMagnetType(MagnetType::Strong),
+        );
+        assert!(terminal.chart().drawings().options.magnet_mode);
+        drop(terminal);
+        let mut restored = Terminal::new(Arc::new(TestFeed))
+            .with_symbol("AAPL")
+            .with_storage(storage);
+        for _ in 0..6 {
+            frame(&mut restored, SIZE, vec![]);
+        }
+        let options = &restored.chart().drawings().options;
+        assert!(options.magnet_mode);
+        assert!(options.strong_magnet);
     }
 
     #[test]

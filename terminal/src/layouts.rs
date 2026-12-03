@@ -8,7 +8,7 @@
 use super::core::Direction;
 use super::layout::Region;
 use super::{Action, Terminal};
-use egui_charts::config::{ChartConfig, KeyboardAction};
+use egui_charts::config::{ChartConfig, CrosshairMode, KeyboardAction};
 use egui_charts::localization as l10n;
 use egui_charts::services::{
     StoreKind, TabSettings, TabTitlePart, UserSettings, default_tab_title,
@@ -1140,6 +1140,10 @@ impl Terminal {
         }
         // The drawing tools' current settings are shared by every layout.
         let current = self.chart().drawings().tool_current.clone();
+        let magnet = {
+            let options = &self.chart().drawings().options;
+            (options.magnet_mode, options.strong_magnet)
+        };
         // A tab is kept as it is left, so that it comes back after a restart.
         refresh_tab_market(&self.charts, &mut self.layouts.tabs[self.layouts.tab]);
         self.save_tab();
@@ -1158,7 +1162,14 @@ impl Terminal {
             active: std::mem::replace(&mut self.active, next.active),
         });
         for chart in &mut self.charts {
-            chart.drawings_mut().tool_current = current.clone();
+            let manager = chart.drawings_mut();
+            manager.tool_current = current.clone();
+            manager.options.magnet_mode = magnet.0;
+            manager.options.strong_magnet = magnet.1;
+            manager.update_snap_options();
+            if magnet.0 {
+                chart.set_crosshair_mode(CrosshairMode::Magnet);
+            }
         }
         self.layouts.tab = index;
         self.layout.set_active(self.active);
@@ -1497,11 +1508,12 @@ impl Terminal {
     fn install_charts(&mut self, charts: Vec<Chart>, layout: &SavedLayout) {
         self.layout_stop_replay();
         // The drawing tool settings come from the settings, not from a layout.
-        let (defaults, current) = {
+        let (defaults, current, magnet) = {
             let drawings = self.chart().drawings();
             (
                 drawings.tool_defaults.clone(),
                 drawings.tool_current.clone(),
+                (drawings.options.magnet_mode, drawings.options.strong_magnet),
             )
         };
         self.charts = charts;
@@ -1509,6 +1521,12 @@ impl Terminal {
             let manager = chart.drawings_mut();
             manager.tool_defaults = defaults.clone();
             manager.tool_current = current.clone();
+            manager.options.magnet_mode = magnet.0;
+            manager.options.strong_magnet = magnet.1;
+            manager.update_snap_options();
+            if magnet.0 {
+                chart.set_crosshair_mode(CrosshairMode::Magnet);
+            }
         }
         // A copy drops a divider drag in progress, which would overwrite the restored sizes.
         self.layout = self.layout.clone();

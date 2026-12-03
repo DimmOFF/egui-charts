@@ -33,6 +33,9 @@ impl DrawingTemplate {
         settings.saveable = true;
         settings.listed = true;
         settings.completed = false;
+        // Where a drawing shows is its own, not a style the next one inherits: a saved style
+        // once starved every later drawing of the intervals it had been filtered to.
+        settings.timeframe_visibility = crate::drawings::TimeframeVisibility::all();
         Self { settings }
     }
 
@@ -73,6 +76,8 @@ impl DrawingTemplate {
             listed: drawing.listed,
             closed: drawing.closed,
             z_order: drawing.z_order,
+            // Old saved styles may still name intervals; a new drawing shows on all of them.
+            timeframe_visibility: crate::drawings::TimeframeVisibility::all(),
             ..self.settings.clone()
         };
         Ok(())

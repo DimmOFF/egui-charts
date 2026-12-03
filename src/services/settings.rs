@@ -85,6 +85,10 @@ pub struct UserSettings {
     /// Whether the user dismissed the drawing toolbar's card that explains the magnet; a document
     /// without it reads as not dismissed.
     pub magnet_hint_dismissed: bool,
+    /// Whether the drawing toolbar's magnet snap is on.
+    pub magnet_mode: bool,
+    /// Whether the magnet snaps across the chart rather than to nearby targets only.
+    pub strong_magnet: bool,
     /// The layout open last, to open again on start.
     pub layout: Option<String>,
     /// Whether the open layout is saved after each change.
@@ -169,6 +173,8 @@ impl Default for UserSettings {
             drawing_favorites_pos: None,
             drawing_favorites_anchored_bottom: false,
             magnet_hint_dismissed: false,
+            magnet_mode: false,
+            strong_magnet: false,
             layout: None,
             layout_autosave: false,
             layout_favorites: Vec::new(),

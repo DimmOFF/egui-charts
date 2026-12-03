@@ -111,7 +111,12 @@ impl FsScriptStore {
                 write_json(&self.meta_path(meta.id), meta)?;
             }
         }
-        for kind in [ScriptKind::Indicator, ScriptKind::Strategy, ScriptKind::Library] {
+        for kind in [
+            ScriptKind::Indicator,
+            ScriptKind::Strategy,
+            ScriptKind::Library,
+            ScriptKind::LuxAlgo,
+        ] {
             let dir = self.kind_dir(kind);
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
@@ -135,7 +140,13 @@ impl FsScriptStore {
                 let meta = ScriptMeta {
                     schema_version: SCHEMA_VERSION,
                     id: Uuid::new_v4(),
-                    kind: ScriptKind::from_source(&source),
+                    // The folder says more than the source here: a library script declares an
+                    // `indicator()` too but must stay out of the user's folder.
+                    kind: if file.starts_with("luxalgo/") {
+                        ScriptKind::LuxAlgo
+                    } else {
+                        ScriptKind::from_source(&source)
+                    },
                     title: title_of(&path),
                     file,
                     pine_version: pine_version(&source),

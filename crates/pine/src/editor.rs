@@ -50,6 +50,8 @@ const MINIMAP_CHAR: f32 = 0.8;
 #[derive(Clone)]
 struct SavedScript {
     id: ScriptId,
+    /// Where the script came from; a LuxAlgo library script is read-only in the editor.
+    kind: ScriptKind,
     /// The title the script and its `.pine` file carry.
     name: String,
     source: String,
@@ -66,6 +68,7 @@ impl SavedScript {
     fn new(meta: &ScriptMeta, name: String, source: String, version: VersionId, starred: bool) -> Self {
         Self {
             id: meta.id,
+            kind: meta.kind,
             name,
             source,
             version: version.max(1),
@@ -178,6 +181,8 @@ impl Default for PineScripts {
 pub struct ChartPush {
     /// The series this script replaces, for an update.
     pub replace: Option<SeriesId>,
+    /// The legend caption that marks where the script came from.
+    pub caption: Option<String>,
     pub indicator: Box<dyn Indicator>,
 }
 
@@ -536,8 +541,9 @@ impl PineScripts {
 
     /// Whether the draft carries edits the store has not saved.
     fn is_dirty(&self) -> bool {
-        self.current()
-            .is_some_and(|script| script.source != self.draft)
+        self.current().is_some_and(|script| {
+            script.kind != ScriptKind::LuxAlgo && script.source != self.draft
+        })
     }
 
     /// Moves the draft into the state, so selecting another script or closing the app keeps it.
@@ -758,13 +764,18 @@ impl PineScripts {
         let name = self
             .current()
             .map_or("Untitled script", |script| script.name.as_str());
+        let locked = self
+            .current()
+            .is_some_and(|script| script.kind == ScriptKind::LuxAlgo);
+        let badge = if locked { "  Vela" } else { "" };
         let dirty = if self.is_dirty() { " \u{2022}" } else { "" };
         // The trailing em spaces leave room for the chevron painted over the button.
-        let label = format!("~  {name}{dirty}\u{2003}\u{2003}");
+        let label = format!("~  {name}{dirty}{badge}\u{2003}\u{2003}");
         let button = egui::Button::new(egui::RichText::new(label).strong())
             .frame_when_inactive(false)
             .min_size(vec2(0.0, ButtonSize::MD.pixels()));
         let has_script = self.current().is_some();
+        let can_edit = has_script && !locked;
         let recent: Vec<usize> = self
             .recent
             .iter()
@@ -773,13 +784,13 @@ impl PineScripts {
             .collect();
         let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
             ui.set_min_width(250.0);
-            if icon_item(ui, &icons::PUBLISH, "Save script", "Ctrl+S", true) {
+            if icon_item(ui, &icons::PUBLISH, "Save script", "Ctrl+S", can_edit) {
                 *action = Some(MenuAction::Save);
             }
             if icon_item(ui, &icons::DUPLICATE, "Make a copy\u{2026}", "", has_script) {
                 *action = Some(MenuAction::Copy);
             }
-            if icon_item(ui, &icons::PENCIL, "Rename\u{2026}", "", has_script) {
+            if icon_item(ui, &icons::PENCIL, "Rename\u{2026}", "", can_edit) {
                 *action = Some(MenuAction::Rename);
             }
             if icon_item(ui, &icons::ROTATE_CCW, "Version history\u{2026}", "", has_script) {
@@ -1288,7 +1299,11 @@ impl PineScripts {
             state.store(ui.ctx(), id);
             ui.ctx().memory_mut(|memory| memory.request_focus(id));
         }
-        if self.code_focused {
+        // A LuxAlgo library script is shown as fetched; Make a copy is the way to edit it.
+        let locked = self
+            .current()
+            .is_some_and(|script| script.kind == ScriptKind::LuxAlgo);
+        if self.code_focused && !locked {
             self.edit_keys(ui.ctx(), id);
         }
         let palette = if ui.visuals().dark_mode {
@@ -1326,6 +1341,7 @@ impl PineScripts {
                     .id(id)
                     .code_editor()
                     .lock_focus(true)
+                    .interactive(!locked)
                     .desired_rows(rows)
                     .desired_width(content_width.max(text_rect.width() - 8.0))
                     .layouter(&mut layouter)
@@ -1861,14 +1877,25 @@ impl PineScripts {
                                     star = Some(*at);
                                 }
                                 ui.vertical(|ui| {
-                                    let name = ui.add(
-                                        egui::Label::new(egui::RichText::new(&script.name).strong())
+                                    ui.horizontal(|ui| {
+                                        let name = ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&script.name).strong(),
+                                            )
                                             .sense(Sense::click())
                                             .truncate(),
-                                    );
-                                    if name.clicked() {
-                                        pick = Some(*at);
-                                    }
+                                        );
+                                        if script.kind == ScriptKind::LuxAlgo {
+                                            ui.label(
+                                                egui::RichText::new("Vela")
+                                                    .small()
+                                                    .color(ui.visuals().hyperlink_color),
+                                            );
+                                        }
+                                        if name.clicked() {
+                                            pick = Some(*at);
+                                        }
+                                    });
                                     ui.label(
                                         egui::RichText::new(format!(
                                             "Version: {}.0 ({})",
@@ -1927,10 +1954,7 @@ impl PineScripts {
     fn chart_action(&self, on_chart: Option<SeriesId>) -> Option<ChartAction> {
         match on_chart {
             None => Some(ChartAction::Add),
-            Some(_) => self
-                .current()
-                .filter(|script| script.source != self.draft)
-                .map(|_| ChartAction::Update),
+            Some(_) => self.is_dirty().then_some(ChartAction::Update),
         }
     }
 
@@ -1942,11 +1966,15 @@ impl PineScripts {
             return;
         };
         let name = script.name.clone();
-        self.draft = self
-            .drafts
-            .get(&script.id)
-            .cloned()
-            .unwrap_or_else(|| script.source.clone());
+        self.draft = if script.kind == ScriptKind::LuxAlgo {
+            self.drafts.remove(&script.id);
+            script.source.clone()
+        } else {
+            self.drafts
+                .get(&script.id)
+                .cloned()
+                .unwrap_or_else(|| script.source.clone())
+        };
         self.editing = Some(at);
         self.find.current = 0;
         self.completion = None;
@@ -2011,6 +2039,7 @@ impl PineScripts {
         };
         self.scripts.push(SavedScript {
             id,
+            kind: ScriptKind::from_source(&source),
             name: name.clone(),
             source: source.clone(),
             version: 1,
@@ -2030,6 +2059,12 @@ impl PineScripts {
     /// Renames the draft's script and stores the result when it is a saved one.
     fn commit_rename(&mut self) -> bool {
         self.renaming = false;
+        if self
+            .current()
+            .is_some_and(|script| script.kind == ScriptKind::LuxAlgo)
+        {
+            return false;
+        }
         let name = self.rename_draft.trim().to_owned();
         if name.is_empty() {
             return false;
@@ -2058,6 +2093,63 @@ impl PineScripts {
         study.set_context(self.ctx.clone());
         self.pending = Some(ChartPush {
             replace,
+            caption: (script.kind == ScriptKind::LuxAlgo).then(|| "Vela".to_owned()),
+            indicator: Box::new(study),
+        });
+        true
+    }
+
+    /// Adds a script fetched from the LuxAlgo Library: stores it under `luxalgo/`, opens it in
+    /// the read-only editor and hands it to the chart with the Vela caption. Returns whether the
+    /// editor changed, so the host rebuilds its factory.
+    pub fn add_library_script(&mut self, title: &str, source: &str) -> bool {
+        // shortcut: a catalog title that collides with a user script gets a `(2)` suffix, so
+        // adding the same colliding indicator twice stores two copies; catalog titles are unique.
+        let at = match self.scripts.iter().position(|script| {
+            script.kind == ScriptKind::LuxAlgo && (script.name == title || script.source == source)
+        }) {
+            Some(at) => at,
+            None => {
+                let name = self.unique_name(title, None);
+                let source = if name == title {
+                    source.to_owned()
+                } else {
+                    script_with_title(source, &name)
+                };
+                let id = match self.store.create(ScriptKind::LuxAlgo, &name, &source) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        self.log(Level::Error, format!("Could not store `{name}`: {error}"));
+                        return false;
+                    }
+                };
+                self.scripts.push(SavedScript {
+                    id,
+                    kind: ScriptKind::LuxAlgo,
+                    name,
+                    source,
+                    version: 1,
+                    updated: unix_now(),
+                    starred: false,
+                });
+                self.scripts.len() - 1
+            }
+        };
+        self.select(at);
+        let Some(script) = self.scripts.get(at) else {
+            return false;
+        };
+        let mut study = match PineStudy::new(&script.source) {
+            Ok(study) => study,
+            Err(error) => {
+                self.log(Level::Error, error);
+                return false;
+            }
+        };
+        study.set_context(self.ctx.clone());
+        self.pending = Some(ChartPush {
+            replace: None,
+            caption: Some("Vela".to_owned()),
             indicator: Box::new(study),
         });
         true
@@ -2107,6 +2199,7 @@ impl PineScripts {
                 };
                 *previous = SavedScript {
                     id,
+                    kind: previous.kind,
                     name: name.clone(),
                     source: self.draft.clone(),
                     version,
@@ -2122,6 +2215,7 @@ impl PineScripts {
                 Ok(id) => {
                     self.scripts.push(SavedScript {
                         id,
+                        kind: ScriptKind::from_source(&self.draft),
                         name: name.clone(),
                         source: self.draft.clone(),
                         version: 1,
@@ -2207,6 +2301,7 @@ impl PineScripts {
                 Ok(id) => {
                     self.scripts.push(SavedScript {
                         id,
+                        kind: ScriptKind::from_source(&source),
                         name,
                         source,
                         version: 1,
@@ -2711,6 +2806,7 @@ mod tests {
                 .expect("stored");
             pine.scripts.push(SavedScript {
                 id,
+                kind: ScriptKind::from_source(source),
                 name: (*name).to_owned(),
                 source: (*source).to_owned(),
                 version: 1,
@@ -2740,6 +2836,28 @@ mod tests {
         pine.select(0);
         assert!(pine.draft.ends_with("plot(high)\n"));
         assert!(pine.is_dirty());
+    }
+
+    /// A library script is stored apart from the user's, opened read-only and captioned Vela.
+    #[test]
+    fn a_library_script_is_stored_apart_and_marked_vela() {
+        let source = "//@version=6\nindicator(\"Vela Test\")\nplot(close)\n";
+        let mut pine = PineScripts::default();
+        assert!(pine.add_library_script("Vela Test", source));
+        assert_eq!(pine.current().map(|script| script.kind), Some(ScriptKind::LuxAlgo));
+        assert_eq!(
+            pine.store
+                .list(Some(ScriptKind::LuxAlgo))
+                .expect("listed")
+                .len(),
+            1
+        );
+        let push = pine.take_chart_push().expect("pushed");
+        assert_eq!(push.caption.as_deref(), Some("Vela"));
+        assert_eq!(push.indicator.name(), "Vela Test");
+        // Typing into a library script leaves it unchanged: Make a copy is the way to edit it.
+        pine.draft.push_str("plot(high)\n");
+        assert!(!pine.is_dirty());
     }
 
     /// The drafts the state holds survive a write and a read, and a state file from before them

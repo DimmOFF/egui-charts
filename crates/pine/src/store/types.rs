@@ -63,6 +63,8 @@ pub enum ScriptKind {
     Indicator,
     Strategy,
     Library,
+    /// A script fetched from the LuxAlgo Library, kept apart from the user's own scripts.
+    LuxAlgo,
 }
 
 impl ScriptKind {
@@ -72,6 +74,7 @@ impl ScriptKind {
             Self::Indicator => "indicators",
             Self::Strategy => "strategies",
             Self::Library => "libraries",
+            Self::LuxAlgo => "luxalgo",
         }
     }
 
@@ -355,6 +358,16 @@ mod tests {
             ScriptKind::Library
         );
         assert_eq!(ScriptKind::from_source("plot(close)"), ScriptKind::Indicator);
+    }
+
+    /// Library scripts keep their own folder even though their source declares an indicator.
+    #[test]
+    fn luxalgo_scripts_live_in_their_own_folder() {
+        assert_eq!(ScriptKind::LuxAlgo.folder(), "luxalgo");
+        assert_eq!(
+            serde_json::to_string(&ScriptKind::LuxAlgo).unwrap(),
+            "\"luxalgo\""
+        );
     }
 
     #[test]

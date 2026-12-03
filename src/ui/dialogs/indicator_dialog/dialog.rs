@@ -879,7 +879,18 @@ impl IndicatorDialog {
                             for entry in &library.entries {
                                 let selected =
                                     self.library_selected.as_deref() == Some(entry.id.as_str());
-                                if Self::library_card(ui, config, theme, entry, selected) {
+                                let is_favorite = self.favorites.contains(&entry.id);
+                                let (clicked, starred) = Self::library_card(
+                                    ui, config, theme, entry, selected, is_favorite,
+                                );
+                                if starred {
+                                    if is_favorite {
+                                        self.favorites.remove(&entry.id);
+                                    } else {
+                                        self.favorites.insert(entry.id.clone());
+                                    }
+                                    action = IndicatorDialogAction::ToggleFavorite(entry.id.clone());
+                                } else if clicked {
                                     self.library_selected = Some(entry.id.clone());
                                 }
                             }
@@ -908,15 +919,16 @@ impl IndicatorDialog {
         action
     }
 
-    /// One library result: its preview, name, family and the start of its description.
-    /// Returns whether it was clicked.
+    /// One library result: its preview, name, family, the start of its description and its
+    /// favourite star. Returns whether the card or the star was clicked.
     fn library_card(
         ui: &mut Ui,
         config: &IndicatorDialogConfig,
         theme: &Theme,
         entry: &LibraryEntry,
         selected: bool,
-    ) -> bool {
+        is_favorite: bool,
+    ) -> (bool, bool) {
         let fill = if selected {
             theme.ui.panel_bg_secondary
         } else {
@@ -953,13 +965,34 @@ impl IndicatorDialog {
                     });
                 });
             });
+        let rect = frame.response.rect;
         let response = ui.interact(
-            frame.response.rect,
+            rect,
             ui.make_persistent_id(("vela_card", &entry.id)),
             Sense::click(),
         );
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        response.clicked()
+        let star_size = DESIGN_TOKENS.sizing.button_sm;
+        let star_rect = Rect::from_min_size(
+            Pos2::new(
+                rect.right() - star_size - theme.spacing.sm,
+                rect.top() + theme.spacing.xs,
+            ),
+            Vec2::splat(star_size),
+        );
+        let star_res = Self::favorite_star(
+            ui,
+            config,
+            star_rect,
+            ui.make_persistent_id(("vela_star", &entry.id)),
+            &entry.name,
+            is_favorite,
+            true,
+        );
+        let on_star = star_res
+            .rect
+            .contains(response.hover_pos().unwrap_or_default());
+        (response.clicked() && !on_star, star_res.clicked())
     }
 
     /// The selected entry: a bigger preview, its description and Add to chart.
@@ -1144,7 +1177,28 @@ impl IndicatorDialog {
         row_active: bool,
     ) -> Response {
         let star_rect = Self::star_rect(ui, rect);
-        let star_res = ui.interact(star_rect, ui.make_persistent_id("favorite"), Sense::click());
+        Self::favorite_star(
+            ui,
+            config,
+            star_rect,
+            ui.make_persistent_id("favorite"),
+            name,
+            is_favorite,
+            row_active,
+        )
+    }
+
+    /// A favourite toggle at `star_rect`, shared by factory rows and Vela cards.
+    fn favorite_star(
+        ui: &mut Ui,
+        config: &IndicatorDialogConfig,
+        star_rect: Rect,
+        id: egui::Id,
+        name: &str,
+        is_favorite: bool,
+        row_active: bool,
+    ) -> Response {
+        let star_res = ui.interact(star_rect, id, Sense::click());
         let tooltip = if is_favorite {
             "Remove {name} from favorites"
         } else {
@@ -1374,7 +1428,7 @@ mod tests {
     }
 
     #[test]
-    fn the_vela_page_asks_the_host_to_search_and_adds_a_result() {
+    fn the_vela_page_asks_the_host_to_search_adds_and_favorites_a_result() {
         use super::super::data::LibraryEntry;
         use egui_kittest::{Harness, kittest::Queryable};
         let theme = Theme::light();
@@ -1396,6 +1450,7 @@ mod tests {
         *dialog.search.query_mut() = "zle".into();
         let mut added = None;
         let mut searched = None;
+        let mut toggled = None;
         let style = theme.clone();
         let mut harness = Harness::builder()
             .with_size(Vec2::new(800.0, 640.0))
@@ -1406,13 +1461,18 @@ mod tests {
             .build_ui(|ui| match dialog.show(ui.ctx(), &theme) {
                 IndicatorDialogAction::SearchLibrary(query) => searched = Some(query),
                 IndicatorDialogAction::AddLibrary { id, .. } => added = Some(id),
+                IndicatorDialogAction::ToggleFavorite(id) => toggled = Some(id),
                 _ => {}
             });
         harness.run();
         harness.run();
+        harness.get_by_label("Add ZLEMA to favorites").click();
+        harness.run();
+        let _ = harness.get_by_label("Remove ZLEMA from favorites");
         harness.get_by_label("Add to chart").click();
         harness.run();
         drop(harness);
+        assert_eq!(toggled.as_deref(), Some("abc"));
         assert_eq!(searched.as_deref(), Some("zle"));
         assert_eq!(added.as_deref(), Some("abc"));
     }

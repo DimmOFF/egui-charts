@@ -36,8 +36,6 @@ enum Reply {
 pub struct LuxAlgo {
     /// The trimmed query the dialog last typed.
     query: String,
-    /// The query the last request belongs to, so a late reply for an older one is dropped.
-    requested: String,
     debounce_at: Option<Instant>,
     results: Vec<Entry>,
     search_rx: Option<Receiver<Reply>>,
@@ -56,7 +54,6 @@ impl LuxAlgo {
             .and_then(|config| config.dir.parent().map(|dir| dir.join("luxalgo")));
         Self {
             query: String::new(),
-            requested: String::new(),
             debounce_at: None,
             results: Vec::new(),
             search_rx: None,
@@ -75,10 +72,9 @@ impl LuxAlgo {
         }
         self.query = query;
         self.error = None;
+        self.results.clear();
         if self.query.is_empty() {
             self.debounce_at = None;
-            self.requested.clear();
-            self.results.clear();
         } else {
             self.debounce_at = Some(Instant::now() + DEBOUNCE);
         }
@@ -112,7 +108,9 @@ impl LuxAlgo {
                     description: entry.description.clone(),
                 })
                 .collect(),
-            loading: self.search_rx.is_some() || self.source_rx.is_some(),
+            loading: self.debounce_at.is_some()
+                || self.search_rx.is_some()
+                || self.source_rx.is_some(),
             error: self.error.clone(),
         }
     }
@@ -143,7 +141,6 @@ impl LuxAlgo {
         let (tx, rx) = mpsc::channel();
         self.search_rx = Some(rx);
         let query = self.query.clone();
-        self.requested = query.clone();
         std::thread::spawn(move || {
             let result = fetch_search(&query);
             let _ = tx.send(Reply::Search { query, result });

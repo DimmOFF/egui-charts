@@ -235,8 +235,16 @@ fn entry(item: &serde_json::Value) -> Option<Entry> {
         name: item["name"].as_str()?.to_owned(),
         family: item["family"].as_str().unwrap_or_default().to_owned(),
         description: item["description"].as_str().unwrap_or_default().to_owned(),
-        image: item["imageUrl"].as_str().map(str::to_owned),
+        image: item["imageUrl"].as_str().map(encode_image_url),
     })
+}
+
+/// Older catalog images carry raw spaces and parentheses, as in `image (39).png`; the HTTP
+/// loader sends the URI as written, so encode what a request cannot carry.
+fn encode_image_url(url: &str) -> String {
+    url.replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29")
 }
 
 fn fetch_source(code_id: &str, cache: &Option<PathBuf>) -> Result<String, String> {
@@ -275,7 +283,7 @@ mod tests {
     #[test]
     fn the_catalog_json_yields_the_cards_the_dialog_draws() {
         let text = r#"{"data":{"indicators":[
-            {"name":"ZLEMA","pineScriptCodeId":"abc","family":"trend","description":"d","imageUrl":"https://cdn/zlema.png"},
+            {"name":"ZLEMA","pineScriptCodeId":"abc","family":"trend","description":"d","imageUrl":"https://cdn/image (39).png"},
             {"slug":"without-a-source"}
         ]}}"#;
         let items = parse_results(text).expect("parsed");
@@ -283,7 +291,10 @@ mod tests {
         assert_eq!(items[0].name, "ZLEMA");
         assert_eq!(items[0].code_id, "abc");
         assert_eq!(items[0].family, "trend");
-        assert_eq!(items[0].image.as_deref(), Some("https://cdn/zlema.png"));
+        assert_eq!(
+            items[0].image.as_deref(),
+            Some("https://cdn/image%20%2839%29.png")
+        );
     }
 
     #[test]

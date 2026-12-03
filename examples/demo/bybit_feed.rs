@@ -377,26 +377,29 @@ impl Datafeed for BybitFeed {
 /// Watchlist quotes from Bybit's ticker stream, whose reference is its 24-hour-ago price.
 pub struct BybitQuotes;
 
+/// The watchlist symbols split by stream, each kept as (API symbol, watchlist symbol). The
+/// watchlist spelling carries the venue prefix and is the key the quotes are matched by.
+fn quote_pairs(symbols: &[String]) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    let mut spot = Vec::new();
+    let mut linear = Vec::new();
+    for symbol in symbols {
+        let pair = (api_symbol(symbol).to_owned(), symbol.clone());
+        if category(symbol) == "linear" {
+            linear.push(pair);
+        } else {
+            spot.push(pair);
+        }
+    }
+    (spot, linear)
+}
+
 impl Quotes for BybitQuotes {
     fn subscribe(&self, symbols: &[String], events: Events<(String, Quote)>) {
         if symbols.is_empty() {
             return;
         }
-        let symbols = symbols.to_vec();
+        let (spot, linear) = quote_pairs(symbols);
         std::thread::spawn(move || {
-            // A symbol's market category decides the stream, and spot and futures streams send
-            // their own args, so group the subscriptions by stream. Keep the watchlist's own
-            // spelling, prefix and all, because that is the key the quotes are matched by.
-            let mut spot = Vec::new();
-            let mut linear = Vec::new();
-            for symbol in &symbols {
-                let pair = (api_symbol(symbol).to_owned(), symbol.clone());
-                if category(symbol) == "linear" {
-                    linear.push(pair);
-                } else {
-                    spot.push(pair);
-                }
-            }
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -573,7 +576,18 @@ pub fn catalogue() -> Vec<Instrument> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BybitFeed, category, is_bybit};
+    use super::{BybitFeed, category, is_bybit, quote_pairs};
+
+    #[test]
+    fn quotes_keep_the_watchlist_spelling_on_both_streams() {
+        let symbols = vec!["BYBIT:BTCUSDT".to_owned(), "BYBITF:ETHUSDT".to_owned()];
+        let (spot, linear) = quote_pairs(&symbols);
+        assert_eq!(spot, vec![("BTCUSDT".to_owned(), "BYBIT:BTCUSDT".to_owned())]);
+        assert_eq!(
+            linear,
+            vec![("ETHUSDT".to_owned(), "BYBITF:ETHUSDT".to_owned())]
+        );
+    }
     use egui_charts::model::Timeframe;
     use std::num::NonZeroU64;
 

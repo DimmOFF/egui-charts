@@ -20,6 +20,7 @@ struct Entry {
     name: String,
     family: String,
     description: String,
+    image: Option<String>,
 }
 
 enum Reply {
@@ -106,6 +107,7 @@ impl LuxAlgo {
                     name: entry.name.clone(),
                     family: entry.family.clone(),
                     description: entry.description.clone(),
+                    image: entry.image.clone(),
                 })
                 .collect(),
             loading: self.debounce_at.is_some()
@@ -233,6 +235,7 @@ fn entry(item: &serde_json::Value) -> Option<Entry> {
         name: item["name"].as_str()?.to_owned(),
         family: item["family"].as_str().unwrap_or_default().to_owned(),
         description: item["description"].as_str().unwrap_or_default().to_owned(),
+        image: item["imageUrl"].as_str().map(str::to_owned),
     })
 }
 
@@ -272,7 +275,7 @@ mod tests {
     #[test]
     fn the_catalog_json_yields_the_cards_the_dialog_draws() {
         let text = r#"{"data":{"indicators":[
-            {"name":"ZLEMA","pineScriptCodeId":"abc","family":"trend","description":"d"},
+            {"name":"ZLEMA","pineScriptCodeId":"abc","family":"trend","description":"d","imageUrl":"https://cdn/zlema.png"},
             {"slug":"without-a-source"}
         ]}}"#;
         let items = parse_results(text).expect("parsed");
@@ -280,6 +283,7 @@ mod tests {
         assert_eq!(items[0].name, "ZLEMA");
         assert_eq!(items[0].code_id, "abc");
         assert_eq!(items[0].family, "trend");
+        assert_eq!(items[0].image.as_deref(), Some("https://cdn/zlema.png"));
     }
 
     #[test]

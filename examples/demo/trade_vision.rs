@@ -105,6 +105,8 @@ fn main() -> eframe::Result {
             // The factory captures the frame context when it is built, and scripts added from
             // the study list must run off the frame, before the editor was ever opened.
             pine.attach(ui.ctx());
+            // Decode the Vela preview images and fetch them over HTTPS.
+            egui_extras::install_image_loaders(ui.ctx());
             if terminal.is_none() {
                 if !catalog.is_ready() && started.elapsed() < LOAD_LIMIT {
                     ui.centered_and_justified(|ui| {

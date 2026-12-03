@@ -29,6 +29,8 @@ pub struct LibraryEntry {
     pub family: String,
     /// Description displayed to the user.
     pub description: String,
+    /// Preview image URL, when the library has one.
+    pub image: Option<String>,
 }
 
 /// The remote library as the host last saw it. `None` from

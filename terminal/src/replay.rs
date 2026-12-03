@@ -180,11 +180,12 @@ impl Terminal {
             return;
         };
         let painter = ui.painter();
-        let shade = self.theme.chart.bg;
+        // The veil matches the chart's own background, at 15% so the future stays readable.
+        let shade = chart.config().background_color;
         painter.rect_filled(
             egui::Rect::from_min_max(pos2(x, plot.top()), plot.max),
             0.0,
-            Color32::from_rgba_unmultiplied(shade.r(), shade.g(), shade.b(), 150),
+            Color32::from_rgba_unmultiplied(shade.r(), shade.g(), shade.b(), 38),
         );
         paint_start_line(painter, plot, pos2(x, pointer.pos.y));
     }
@@ -390,8 +391,8 @@ mod tests {
             })
             .expect("the cut line follows the pointer");
         assert!(plot.left() <= cut && cut <= plot.right());
-        let bg = terminal.theme.chart.bg;
-        let veiled = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 150);
+        let bg = terminal.chart().config().background_color;
+        let veiled = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 38);
         let rect = shapes
             .iter()
             .find_map(|shape| match shape {

@@ -6,7 +6,7 @@
 use super::{
     actions::IndicatorDialogAction,
     config::IndicatorDialogConfig,
-    data::{IndicatorInfo, IndicatorPreferences},
+    data::{IndicatorInfo, IndicatorLibrary, IndicatorPreferences},
     types::{IndicatorCategory, IndicatorTab},
 };
 use crate::data::inbox::Inbox;
@@ -38,6 +38,9 @@ use std::sync::Arc;
 
 /// Width of the category sidebar.
 const SIDEBAR_WIDTH: f32 = 200.0;
+
+/// The category label that marks a row as a remote library entry rather than a factory study.
+const LIBRARY_CATEGORY: &str = "Vela";
 
 /// Whether `theme` is the stock light preset, the only one with chooser-specific inks.
 fn is_default_light(theme: &Theme) -> bool {
@@ -82,6 +85,10 @@ pub struct IndicatorDialog {
     full: bool,
     /// Catalogue entries, one per factory name
     indicators: Vec<IndicatorInfo>,
+    /// The host's remote library, shown as the Vela category; `None` hides it
+    library: Option<IndicatorLibrary>,
+    /// The query the library was last asked for
+    library_query: String,
     /// Configuration
     config: IndicatorDialogConfig,
 }
@@ -107,6 +114,8 @@ impl std::fmt::Debug for IndicatorDialog {
             .field("source_error", &self.source_error)
             .field("full", &self.full)
             .field("indicators", &self.indicators)
+            .field("library", &self.library)
+            .field("library_query", &self.library_query)
             .field("config", &self.config)
             .finish_non_exhaustive()
     }
@@ -210,6 +219,8 @@ impl IndicatorDialog {
             source: None,
             source_error: None,
             full: false,
+            library: None,
+            library_query: String::new(),
             config: IndicatorDialogConfig::default(),
         }
     }
@@ -228,6 +239,13 @@ impl IndicatorDialog {
         self.indicators = IndicatorInfo::from_factory(&factory);
         self.factory = factory;
         self.refresh_order_flow_availability();
+    }
+
+    /// Show the host's remote library as the Vela category, or hide it with `None`. The dialog
+    /// asks for a search with [`IndicatorDialogAction::SearchLibrary`] and an add with
+    /// [`IndicatorDialogAction::AddLibrary`]; the host answers with this method.
+    pub fn set_library(&mut self, library: Option<IndicatorLibrary>) {
+        self.library = library;
     }
 
     /// List the metrics and, when declared by `set_feed_capabilities`, the option-chain
@@ -533,6 +551,11 @@ impl IndicatorDialog {
         if let Some(error) = &self.source_error {
             ui.colored_label(theme.ui.error, l10n::text(ui.ctx(), error.to_string()));
         }
+        if self.sel_category == IndicatorCategory::Library
+            && let Some(error) = self.library.as_ref().and_then(|library| library.error.as_deref())
+        {
+            ui.colored_label(theme.ui.error, error);
+        }
         if self.full {
             ui.colored_label(
                 theme.ui.error,
@@ -600,6 +623,7 @@ impl IndicatorDialog {
                     ("PERSONAL", &[C::Favorites, C::MyScripts][..]),
                     ("BUILT-IN", &[C::BuiltIns]),
                     ("COMMUNITY", &[C::Community]),
+                    ("VELA", &[C::Library]),
                 ] {
                     let items: Vec<_> = items.iter().filter(|c| offered.contains(c)).collect();
                     if items.is_empty() {
@@ -645,6 +669,7 @@ impl IndicatorDialog {
         match ind.category.as_str() {
             IndicatorFactory::PERSONAL => (C::MyScripts, T::Indicators),
             IndicatorFactory::COMMUNITY => (C::Community, T::Indicators),
+            LIBRARY_CATEGORY => (C::Library, T::Indicators),
             IndicatorFactory::PROFILES => (C::BuiltIns, T::Profiles),
             IndicatorFactory::PATTERNS => (C::BuiltIns, T::Patterns),
             IndicatorFactory::ORDER_FLOW => (C::BuiltIns, T::OrderFlow),
@@ -652,9 +677,11 @@ impl IndicatorDialog {
         }
     }
 
-    /// Favourites remain available when empty; other categories need registered studies.
+    /// Favourites remain available when empty; other categories need registered studies, and
+    /// the Vela category needs the host's library.
     fn offers(&self, category: IndicatorCategory) -> bool {
         category == IndicatorCategory::Favorites
+            || (category == IndicatorCategory::Library && self.library.is_some())
             || self
                 .indicators
                 .iter()
@@ -734,15 +761,25 @@ impl IndicatorDialog {
         config: &IndicatorDialogConfig,
         theme: &Theme,
     ) -> IndicatorDialogAction {
-        let mut filtered: Vec<IndicatorInfo> = self
-            .indicators
-            .iter()
-            .filter(|ind| self.matches(ui.ctx(), ind))
-            .cloned()
-            .collect();
+        let mut filtered: Vec<IndicatorInfo> = if self.sel_category == IndicatorCategory::Library {
+            if let Some(action) = self.library_search() {
+                return action;
+            }
+            self.library_rows()
+        } else {
+            self.indicators
+                .iter()
+                .filter(|ind| self.matches(ui.ctx(), ind))
+                .cloned()
+                .collect()
+        };
         filtered.sort_by_key(|indicator| !self.favorites.contains(&indicator.id));
         if filtered.is_empty() {
-            self.draw_empty_state(ui);
+            if self.sel_category == IndicatorCategory::Library {
+                self.draw_library_empty(ui);
+            } else {
+                self.draw_empty_state(ui);
+            }
             return IndicatorDialogAction::None;
         }
 
@@ -796,6 +833,58 @@ impl IndicatorDialog {
         action
     }
 
+    /// The text the host's library was last asked for, if this frame's query differs.
+    fn library_search(&mut self) -> Option<IndicatorDialogAction> {
+        let query = self.search.query().trim().to_owned();
+        if query == self.library_query {
+            return None;
+        }
+        self.library_query = query.clone();
+        Some(IndicatorDialogAction::SearchLibrary(query))
+    }
+
+    /// The host's library entries as rows. The host already filtered them by the query.
+    fn library_rows(&self) -> Vec<IndicatorInfo> {
+        let Some(library) = &self.library else {
+            return Vec::new();
+        };
+        library
+            .entries
+            .iter()
+            .map(|entry| {
+                let mut info = IndicatorInfo::new(&entry.id, &entry.name, &entry.description);
+                info.category = LIBRARY_CATEGORY.into();
+                info
+            })
+            .collect()
+    }
+
+    /// The Vela page before a query, while it waits for a reply, or when nothing matched.
+    fn draw_library_empty(&self, ui: &mut Ui) {
+        if self.library_query.is_empty() {
+            EmptyState::new("Search the Vela library")
+                .description("Type a name to find an indicator.")
+                .fill_height()
+                .show(ui);
+        } else if self
+            .library
+            .as_ref()
+            .is_some_and(|library| library.loading)
+        {
+            ui.spinner();
+        } else {
+            let no_match = l10n::format_text(
+                ui.ctx(),
+                "No indicators match \"{query}\"",
+                &[("query", &self.library_query)],
+            );
+            EmptyState::new(&no_match)
+                .description("Check the spelling or try another name.")
+                .fill_height()
+                .show(ui);
+        }
+    }
+
     /// The empty state for the active search, tab or category.
     fn draw_empty_state(&self, ui: &mut Ui) {
         let query = self.search.query();
@@ -832,6 +921,7 @@ impl IndicatorDialog {
         let response = ui.interact(rect, ui.make_persistent_id("row"), Sense::click());
 
         let is_favorite = self.favorites.contains(&indicator.id);
+        let is_library = indicator.category == LIBRARY_CATEGORY;
         let translated_label = l10n::text(ui.ctx(), &indicator.name);
         response.widget_info(|| {
             WidgetInfo::labeled(Role::ListBoxOption, response.enabled(), &translated_label)
@@ -847,19 +937,21 @@ impl IndicatorDialog {
             ui.painter()
                 .rect_filled(rect, theme.radius.md, config.hover_color);
         }
-        let star_res = Self::draw_favorite_star(
-            ui,
-            config,
-            rect,
-            &translated_label,
-            is_favorite,
-            response.hovered() || response.has_focus(),
-        );
+        let star_res = (!is_library).then(|| {
+            Self::draw_favorite_star(
+                ui,
+                config,
+                rect,
+                &translated_label,
+                is_favorite,
+                response.hovered() || response.has_focus(),
+            )
+        });
         let text_right = Self::draw_item_badges(ui, theme, rect, indicator, config.muted_color);
         Self::draw_item_text(ui, rect, text_right, indicator, config.text_color);
         draw_focus_ring(ui, &response, theme.radius.md);
 
-        self.handle_item_clicks(indicator, is_favorite, &response, &star_res)
+        self.handle_item_clicks(indicator, is_favorite, &response, star_res.as_ref())
     }
 
     /// The favourite toggle at the left of a row.
@@ -939,6 +1031,7 @@ impl IndicatorDialog {
         let pad = Vec2::new(theme.spacing.sm, theme.spacing.xs);
         let mut right = rect.right() - theme.spacing.lg;
         for (shown, label) in [
+            (indicator.category == LIBRARY_CATEGORY, "VELA"),
             (indicator.is_premium, "PREMIUM"),
             (indicator.is_overlay, "OVERLAY"),
         ] {
@@ -971,9 +1064,11 @@ impl IndicatorDialog {
         indicator: &IndicatorInfo,
         is_favorite: bool,
         response: &Response,
-        star_res: &Response,
+        star_res: Option<&Response>,
     ) -> Option<IndicatorDialogAction> {
-        if star_res.clicked() {
+        if let Some(star_res) = star_res
+            && star_res.clicked()
+        {
             if is_favorite {
                 self.favorites.remove(&indicator.id);
             } else {
@@ -982,11 +1077,18 @@ impl IndicatorDialog {
             return Some(IndicatorDialogAction::ToggleFavorite(indicator.id.clone()));
         }
 
-        let on_star = star_res
-            .rect
-            .contains(response.hover_pos().unwrap_or_default());
+        let on_star = star_res.is_some_and(|star| {
+            star.rect
+                .contains(response.hover_pos().unwrap_or_default())
+        });
         // A click, or Enter or Space on the focused row, adds the study.
         if response.clicked() && !on_star {
+            if indicator.category == LIBRARY_CATEGORY {
+                return Some(IndicatorDialogAction::AddLibrary {
+                    id: indicator.id.clone(),
+                    name: indicator.name.clone(),
+                });
+            }
             return self.add(&indicator.id);
         }
         None
@@ -1108,6 +1210,51 @@ mod tests {
         dialog.set_metric_source(None, "CURRENT");
         assert!(dialog.add("Metric: funding").is_none());
         assert!(dialog.add("SMA").is_some());
+    }
+
+    #[test]
+    fn the_vela_page_asks_the_host_to_search_and_adds_a_result() {
+        use super::super::data::LibraryEntry;
+        use egui_kittest::{Harness, kittest::Queryable};
+        let theme = Theme::light();
+        let mut dialog = IndicatorDialog::new();
+        dialog.set_library(Some(IndicatorLibrary {
+            entries: vec![LibraryEntry {
+                id: "abc".into(),
+                name: "ZLEMA".into(),
+                family: "trend".into(),
+                description: "Zero-lag EMA".into(),
+            }],
+            loading: false,
+            error: None,
+        }));
+        assert!(dialog.offers(IndicatorCategory::Library));
+        dialog.open();
+        dialog.sel_category = IndicatorCategory::Library;
+        *dialog.search.query_mut() = "zle".into();
+        let mut added = None;
+        let mut searched = None;
+        let style = theme.clone();
+        let mut harness = Harness::builder()
+            .with_size(Vec2::new(800.0, 640.0))
+            .with_context_setup(move |ctx| {
+                egui_extras::install_image_loaders(ctx);
+                crate::theme::apply_to_egui(ctx, &style);
+            })
+            .build_ui(|ui| match dialog.show(ui.ctx(), &theme) {
+                IndicatorDialogAction::SearchLibrary(query) => searched = Some(query),
+                IndicatorDialogAction::AddLibrary { id, .. } => added = Some(id),
+                _ => {}
+            });
+        harness.run();
+        harness.run();
+        harness
+            .get_by_role_and_label(Role::ListBoxOption, "ZLEMA")
+            .click();
+        harness.run();
+        drop(harness);
+        assert_eq!(searched.as_deref(), Some("zle"));
+        assert_eq!(added.as_deref(), Some("abc"));
     }
 
     #[test]

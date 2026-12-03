@@ -7,13 +7,12 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use egui_charts_pine::PineScripts;
+use egui_charts::ui::dialogs::indicator_dialog::{IndicatorLibrary, LibraryEntry};
 
 const QUERY: &str = "https://app.luxalgo.com/api/library/indicators/query";
 const SCRIPT: &str = "https://app.luxalgo.com/api/library/pinescript";
 const PAGE_QUANTITY: &str = "50";
 const DEBOUNCE: Duration = Duration::from_millis(300);
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x9a, 0x6c, 0xf6);
 
 #[derive(Clone)]
 struct Entry {
@@ -24,7 +23,10 @@ struct Entry {
 }
 
 enum Reply {
-    Search(Result<Vec<Entry>, String>),
+    Search {
+        query: String,
+        result: Result<Vec<Entry>, String>,
+    },
     Source {
         name: String,
         result: Result<String, String>,
@@ -32,20 +34,16 @@ enum Reply {
 }
 
 pub struct LuxAlgo {
-    pub open: bool,
+    /// The trimmed query the dialog last typed.
     query: String,
-    /// The trimmed query the debounce and the last request belong to.
-    searched: String,
+    /// The query the last request belongs to, so a late reply for an older one is dropped.
+    requested: String,
     debounce_at: Option<Instant>,
     results: Vec<Entry>,
-    selected: Option<usize>,
     search_rx: Option<Receiver<Reply>>,
     source_rx: Option<Receiver<Reply>>,
     /// The source is fetched and waits for the next frame to compile into the chart.
     ready: Option<(String, String)>,
-    /// The code id whose source is being fetched.
-    loading: Option<String>,
-    status: String,
     error: Option<String>,
     cache: Option<PathBuf>,
 }
@@ -57,169 +55,106 @@ impl LuxAlgo {
             .ok()
             .and_then(|config| config.dir.parent().map(|dir| dir.join("luxalgo")));
         Self {
-            open: false,
             query: String::new(),
-            searched: String::new(),
+            requested: String::new(),
             debounce_at: None,
             results: Vec::new(),
-            selected: None,
             search_rx: None,
             source_rx: None,
             ready: None,
-            loading: None,
-            status: String::new(),
             error: None,
             cache,
         }
     }
 
-    /// Draws the window and adds the script the user picked. Returns whether a script was added,
-    /// so the host rebuilds the indicator factory.
-    pub fn show(&mut self, ctx: &egui::Context, pine: &mut PineScripts) -> bool {
-        self.poll();
-        if !self.open {
-            return false;
+    /// Starts a search, waiting out the debounce before the request leaves.
+    pub fn search(&mut self, query: &str) {
+        let query = query.trim().to_owned();
+        if query == self.query {
+            return;
         }
-        self.debounce();
-        let mut open = self.open;
-        let mut added = false;
-        egui::Window::new("Vela Library")
-            .open(&mut open)
-            .default_size([560.0, 640.0])
-            .min_size([380.0, 320.0])
-            .resizable(true)
-            .show(ctx, |ui| {
-                added = self.body(ui, pine);
-            });
-        self.open = open;
-        added
-    }
-
-    fn body(&mut self, ui: &mut egui::Ui, pine: &mut PineScripts) -> bool {
-        let mut added = false;
-        if let Some((name, code)) = self.ready.take() {
-            if pine.add_library_script(&name, &code) {
-                self.status = format!("Added {name} to the chart");
-                self.error = None;
-                added = true;
-            } else {
-                self.error = Some(format!("{name} uses Pine this engine does not run yet"));
-            }
-        }
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Vela").strong().color(ACCENT));
-            ui.label(egui::RichText::new("LuxAlgo Library").small().weak());
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Search indicators")
-                    .desired_width(f32::INFINITY),
-            );
-            if self.search_rx.is_some() {
-                ui.spinner();
-            }
-        });
-        ui.add_space(4.0);
-        let height = (ui.available_height() - 170.0).max(150.0);
-        egui::ScrollArea::vertical()
-            .max_height(height)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.searched.is_empty() {
-                    ui.label(
-                        egui::RichText::new("Type to search the LuxAlgo library")
-                            .small()
-                            .weak(),
-                    );
-                } else if self.results.is_empty() && self.search_rx.is_none() {
-                    ui.label(egui::RichText::new("No indicators found").small().weak());
-                }
-                for (at, entry) in self.results.iter().enumerate() {
-                    let selected = self.selected == Some(at);
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(selected, &entry.name).clicked() {
-                            self.selected = Some(at);
-                        }
-                        ui.label(egui::RichText::new("Vela").small().color(ACCENT));
-                        ui.label(egui::RichText::new(&entry.family).small().weak());
-                    });
-                }
-            });
-        if let Some(entry) = self.selected.and_then(|at| self.results.get(at)).cloned() {
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&entry.name).strong());
-                ui.label(egui::RichText::new("Vela").small().color(ACCENT));
-            });
-            ui.label(egui::RichText::new(&entry.description).small().weak());
-            ui.add_space(4.0);
-            let loading = self.loading.as_deref() == Some(entry.code_id.as_str());
-            let can_add = !loading && self.source_rx.is_none();
-            if ui
-                .add_enabled(can_add, egui::Button::new(if loading { "Loading…" } else { "Add to Chart" }))
-                .clicked()
-            {
-                match self.cached(&entry.code_id) {
-                    Some(code) => self.ready = Some((entry.name.clone(), code)),
-                    None => self.request_source(&entry),
-                }
-            }
-        }
-        ui.separator();
-        if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        } else if !self.status.is_empty() {
-            ui.label(egui::RichText::new(&self.status).small().weak());
-        }
-        added
-    }
-
-    /// Waits out the debounce, then sends the catalog request.
-    fn debounce(&mut self) {
-        let query = self.query.trim().to_owned();
-        if query != self.searched {
-            self.searched = query;
+        self.query = query;
+        self.error = None;
+        if self.query.is_empty() {
+            self.debounce_at = None;
+            self.requested.clear();
+            self.results.clear();
+        } else {
             self.debounce_at = Some(Instant::now() + DEBOUNCE);
         }
-        if self.searched.is_empty() {
+    }
+
+    /// Polls the network replies and asks the table to run the debounce and the spinner.
+    pub fn update(&mut self, ctx: &egui::Context) {
+        self.poll();
+        if self
+            .debounce_at
+            .is_some_and(|at| Instant::now() >= at && self.search_rx.is_none())
+        {
             self.debounce_at = None;
-            self.results.clear();
-            self.selected = None;
+            self.spawn_search();
+        }
+        if self.debounce_at.is_some() || self.search_rx.is_some() || self.source_rx.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    /// The dialog's Vela page: the results of the last query and whether a request is running.
+    pub fn library(&self) -> IndicatorLibrary {
+        IndicatorLibrary {
+            entries: self
+                .results
+                .iter()
+                .map(|entry| LibraryEntry {
+                    id: entry.code_id.clone(),
+                    name: entry.name.clone(),
+                    family: entry.family.clone(),
+                    description: entry.description.clone(),
+                })
+                .collect(),
+            loading: self.search_rx.is_some() || self.source_rx.is_some(),
+            error: self.error.clone(),
+        }
+    }
+
+    /// Fetches the source of the entry the user added, from the cache when it is there.
+    pub fn add(&mut self, code_id: &str, name: &str) {
+        if self.source_rx.is_some() {
             return;
         }
-        if self.search_rx.is_some() {
-            return;
+        self.error = None;
+        match self.cached(code_id) {
+            Some(code) => self.ready = Some((name.to_owned(), code)),
+            None => self.request_source(code_id, name),
         }
-        let Some(at) = self.debounce_at else {
-            return;
-        };
-        if Instant::now() < at {
-            return;
-        }
-        self.debounce_at = None;
-        self.spawn_search();
+    }
+
+    /// The fetched script waiting to be stored and pushed to the chart.
+    pub fn take_ready(&mut self) -> Option<(String, String)> {
+        self.ready.take()
+    }
+
+    /// Reports a fetched script this engine cannot run.
+    pub fn fail(&mut self, error: String) {
+        self.error = Some(error);
     }
 
     fn spawn_search(&mut self) {
         let (tx, rx) = mpsc::channel();
         self.search_rx = Some(rx);
-        self.error = None;
-        let query = self.searched.clone();
+        let query = self.query.clone();
+        self.requested = query.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Reply::Search(fetch_search(&query)));
+            let result = fetch_search(&query);
+            let _ = tx.send(Reply::Search { query, result });
         });
     }
 
-    fn request_source(&mut self, entry: &Entry) {
+    fn request_source(&mut self, code_id: &str, name: &str) {
         let (tx, rx) = mpsc::channel();
         self.source_rx = Some(rx);
-        self.loading = Some(entry.code_id.clone());
-        self.error = None;
-        self.status.clear();
-        let name = entry.name.clone();
-        let code_id = entry.code_id.clone();
+        let name = name.to_owned();
+        let code_id = code_id.to_owned();
         let cache = self.cache.clone();
         std::thread::spawn(move || {
             let result = fetch_source(&code_id, &cache);
@@ -230,15 +165,17 @@ impl LuxAlgo {
     fn poll(&mut self) {
         if let Some(rx) = &self.search_rx {
             match rx.try_recv() {
-                Ok(Reply::Search(Ok(items))) => {
+                Ok(Reply::Search { query, result }) => {
                     self.search_rx = None;
-                    self.results = items;
-                    self.selected = None;
-                    self.error = None;
-                }
-                Ok(Reply::Search(Err(error))) => {
-                    self.search_rx = None;
-                    self.error = Some(error);
+                    if query == self.query {
+                        match result {
+                            Ok(items) => {
+                                self.results = items;
+                                self.error = None;
+                            }
+                            Err(error) => self.error = Some(error),
+                        }
+                    }
                 }
                 Ok(Reply::Source { .. }) => {}
                 Err(TryRecvError::Empty) => {}
@@ -249,18 +186,14 @@ impl LuxAlgo {
             match rx.try_recv() {
                 Ok(Reply::Source { name, result }) => {
                     self.source_rx = None;
-                    self.loading = None;
                     match result {
                         Ok(code) => self.ready = Some((name, code)),
                         Err(error) => self.error = Some(error),
                     }
                 }
-                Ok(Reply::Search(_)) => {}
+                Ok(Reply::Search { .. }) => {}
                 Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
-                    self.source_rx = None;
-                    self.loading = None;
-                }
+                Err(TryRecvError::Disconnected) => self.source_rx = None,
             }
         }
     }
@@ -340,7 +273,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_catalog_json_yields_the_cards_the_window_draws() {
+    fn the_catalog_json_yields_the_cards_the_dialog_draws() {
         let text = r#"{"data":{"indicators":[
             {"name":"ZLEMA","pineScriptCodeId":"abc","family":"trend","description":"d"},
             {"slug":"without-a-source"}

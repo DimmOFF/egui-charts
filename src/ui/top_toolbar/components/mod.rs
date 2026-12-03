@@ -23,7 +23,7 @@ pub use chart_type_selector::{
 // From indicator_dialog
 pub use indicator_dialog::{
     IndicatorCategory, IndicatorDialog, IndicatorDialogAction, IndicatorDialogConfig,
-    IndicatorInfo, IndicatorTab,
+    IndicatorInfo, IndicatorLibrary, IndicatorTab, LibraryEntry,
 };
 
 // From chart_grid_selector

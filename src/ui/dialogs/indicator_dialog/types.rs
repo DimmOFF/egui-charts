@@ -56,6 +56,8 @@ pub enum IndicatorCategory {
     BuiltIns,
     /// Community-contributed indicators, in [`IndicatorFactory::COMMUNITY`](crate::studies::IndicatorFactory::COMMUNITY)
     Community,
+    /// The host's remote indicator library, searched through the dialog and added by the host
+    Library,
     /// Premium/paid indicators
     Premium,
 }
@@ -68,6 +70,7 @@ impl IndicatorCategory {
             IndicatorCategory::MyScripts,
             IndicatorCategory::BuiltIns,
             IndicatorCategory::Community,
+            IndicatorCategory::Library,
             IndicatorCategory::Premium,
         ]
     }
@@ -79,6 +82,7 @@ impl IndicatorCategory {
             IndicatorCategory::MyScripts => "My scripts",
             IndicatorCategory::BuiltIns => "Built-ins",
             IndicatorCategory::Community => "Community",
+            IndicatorCategory::Library => "Vela",
             IndicatorCategory::Premium => "Premium",
         }
     }
@@ -91,6 +95,7 @@ impl IndicatorCategory {
             IndicatorCategory::MyScripts => &embedded_icons::CODE,
             IndicatorCategory::BuiltIns => &embedded_icons::INDICATORS,
             IndicatorCategory::Community => &embedded_icons::USERS,
+            IndicatorCategory::Library => &embedded_icons::INDICATORS,
             IndicatorCategory::Premium => &embedded_icons::CROWN,
         }
     }

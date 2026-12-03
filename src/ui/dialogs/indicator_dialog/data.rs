@@ -17,6 +17,32 @@ pub struct IndicatorPreferences {
     pub favorites: std::collections::BTreeSet<String>,
 }
 
+/// A remote library result, shown in the Vela category. The dialog does not create it; a click
+/// asks the host to fetch its source and add it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryEntry {
+    /// The host's key for the entry, passed back when it is added.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Library group, such as "trend".
+    pub family: String,
+    /// Description displayed to the user.
+    pub description: String,
+}
+
+/// The remote library as the host last saw it. `None` from
+/// [`IndicatorDialog::set_library`](super::IndicatorDialog::set_library) hides the Vela category.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndicatorLibrary {
+    /// Entries matching the query the dialog last asked for.
+    pub entries: Vec<LibraryEntry>,
+    /// Whether a request is in flight.
+    pub loading: bool,
+    /// The last failure, shown above the results.
+    pub error: Option<String>,
+}
+
 /// Indicator information
 #[derive(Debug, Clone)]
 pub struct IndicatorInfo {

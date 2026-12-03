@@ -13,7 +13,8 @@ use egui_charts::ui::dialogs::{
 };
 use egui_charts::ui::drawing_toolbar::DrawingToolbarAction;
 use egui_charts::ui::top_toolbar::components::indicator_dialog::{
-    IndicatorDialog, IndicatorDialogAction, IndicatorPreferences, IndicatorSettingsDialog,
+    IndicatorDialog, IndicatorDialogAction, IndicatorLibrary, IndicatorPreferences,
+    IndicatorSettingsDialog,
 };
 use egui_charts::ui::top_toolbar::components::settings_menu::SettingsAction;
 use egui_charts::ui::top_toolbar::{SettingsDialog, SymbolSearchDialog, TopToolbarAction};
@@ -81,6 +82,13 @@ impl Terminal {
     /// Replaces the study catalogue, such as after the host edited its scripts.
     pub fn set_indicator_factory(&mut self, factory: IndicatorFactory) {
         self.studies.indicators.set_factory(factory);
+    }
+
+    /// Shows the host's remote indicator library as the Vela page of the study browser, or
+    /// hides it with `None`. Answer `SearchLibrary` and `AddLibrary` and pass the results back
+    /// with this method before the next frame.
+    pub fn set_indicator_library(&mut self, library: Option<IndicatorLibrary>) {
+        self.studies.indicators.set_library(library);
     }
 
     /// Re-applies the saved source of the script `name` to every study drawn from it, in every
@@ -211,6 +219,11 @@ impl Terminal {
             Action::SymbolPicked(instrument) => self.switch_symbol(&instrument.symbol),
             // The dialog keeps its favourites itself and they are saved with the settings.
             Action::Indicators(IndicatorDialogAction::AddIndicator(study)) => self.add_study(study),
+            // The host owns the remote library: it answers these and feeds the results back.
+            Action::Indicators(
+                action @ (IndicatorDialogAction::SearchLibrary(_)
+                | IndicatorDialogAction::AddLibrary { .. }),
+            ) => return Some(Action::Indicators(action)),
             Action::Indicators(_) => {}
             Action::Settings(SettingsAction::Apply(state)) => self.apply_chart_settings(*state),
             Action::Settings(SettingsAction::PreviewSound { name, volume }) => {

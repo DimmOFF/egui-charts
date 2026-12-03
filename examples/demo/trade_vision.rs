@@ -31,6 +31,7 @@ use deriv_services::FileStorage;
 use egui_charts::icons::icons;
 use egui_charts::model::Timeframe;
 use egui_charts::services::{AlertEngine, DataProviders};
+use egui_charts::ui::dialogs::indicator_dialog::IndicatorDialogAction;
 use egui_charts::ui::export::ExportFormat;
 use egui_charts::ui::widget_bar::{WidgetBarSection, WidgetBarWidget};
 use egui_charts::widget::SeriesId;
@@ -48,9 +49,6 @@ const PINE_WIDGET: u64 = 1;
 
 /// The right-rail entry that opens the strategy tester.
 const TESTER_WIDGET: u64 = 2;
-
-/// The right-rail entry that opens the LuxAlgo library.
-const LIBRARY_WIDGET: u64 = 3;
 
 /// How long a closing window waits for the pending writes to land.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -143,11 +141,17 @@ fn main() -> eframe::Result {
             if pine.show(ui, on_chart) {
                 terminal.set_indicator_factory(pine.factory());
             }
-            // The Vela library stores a fetched script and pushes it to the chart the same way.
-            let library_added = library.show(ui.ctx(), &mut pine);
-            if library_added {
-                terminal.set_indicator_factory(pine.factory());
+            // The Vela page asks for a search and an add; the host answers with the fetched
+            // script and feeds the results back into the dialog.
+            library.update(ui.ctx());
+            if let Some((name, source)) = library.take_ready() {
+                if pine.add_library_script(&name, &source) {
+                    terminal.set_indicator_factory(pine.factory());
+                } else {
+                    library.fail(format!("{name} uses Pine this engine does not run yet"));
+                }
             }
+            terminal.set_indicator_library(Some(library.library()));
             // A save re-applies the edited script to the studies already on the chart.
             for (name, source) in pine.take_changed_scripts() {
                 terminal.reload_script(&name, &source);
@@ -169,13 +173,17 @@ fn main() -> eframe::Result {
                     egui_charts_terminal::Action::WidgetBar(
                         egui_charts::ui::widget_bar::WidgetBarAction::WidgetClicked(PINE_WIDGET),
                     ) => pine.open = !pine.open,
-                    egui_charts_terminal::Action::WidgetBar(
-                        egui_charts::ui::widget_bar::WidgetBarAction::WidgetClicked(LIBRARY_WIDGET),
-                    ) => library.open = !library.open,
                     // The tester runs on the chart in front, so it takes the dock below it.
                     egui_charts_terminal::Action::WidgetBar(
                         egui_charts::ui::widget_bar::WidgetBarAction::WidgetClicked(TESTER_WIDGET),
                     ) => terminal.open_strategy_tester(),
+                    // The Vela page of the indicator dialog searches and adds through the host.
+                    egui_charts_terminal::Action::Indicators(
+                        IndicatorDialogAction::SearchLibrary(query),
+                    ) => library.search(query),
+                    egui_charts_terminal::Action::Indicators(
+                        IndicatorDialogAction::AddLibrary { id, name },
+                    ) => library.add(id, name),
                     // The legend's edit button opens the script on the chart in the editor.
                     egui_charts_terminal::Action::EditScript(name) => pine.open_script(name),
                     _ => {}
@@ -195,11 +203,7 @@ fn main() -> eframe::Result {
                 }
             }
             // The rail entry stays lit exactly while its window is open, however it was closed.
-            terminal.widget_bar_mut().active_widget = if library.open {
-                Some(LIBRARY_WIDGET)
-            } else {
-                pine.open.then_some(PINE_WIDGET)
-            };
+            terminal.widget_bar_mut().active_widget = pine.open.then_some(PINE_WIDGET);
             // Keep the window open until the pending writes land, at most `FLUSH_TIMEOUT`.
             if ui.input(|input| input.viewport().close_requested()) && !flushing {
                 flushing = true;
@@ -289,12 +293,6 @@ fn build_terminal(
         // The code glyph is narrower than the bar's icons; size it so their widths match.
         .with_icon_size(34.0),
     );
-    terminal.widget_bar_mut().widgets.push(WidgetBarWidget::new(
-        LIBRARY_WIDGET,
-        icons::INDICATORS,
-        "Vela Library",
-        WidgetBarSection::Bottom,
-    ));
     terminal.widget_bar_mut().widgets.push(WidgetBarWidget::new(
         TESTER_WIDGET,
         icons::CHART_LINE_MARKERS,

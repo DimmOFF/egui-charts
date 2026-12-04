@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- While a drawing tool is active, `FloatingSelectionToolbar` shows a compact quick panel with a Templates menu listing the active tool's saved templates; choosing one makes it the tool's default, or applies it to the selected drawing. Once a drawing is completed the panel expands to its controls. The panel keeps the position the user leaves it in across restarts through `position`, `set_position` and `UserSettings::drawing_quick_pos`.
+
+- With a drawing tool and the magnet on, the crosshair's horizontal line sits on the nearest OHLC or study value the next anchor would snap to, as TradingView's does.
+
 - `Indicator::clone_for_export` lets studies freeze live state for deferred export rendering; its default preserves existing implementations. `OrderFlowInput::frozen` shares immutable footprint history and copies mutable state, and volume profile studies use it without changing ordinary clones. ([#2967](https://github.com/userFRM/egui-charts/issues/2967))
 
 - `OrderFlowInput::footprint_snapshot` shares prepared pages and completed source bars, copying only mutable rows. Volume profile studies request prepared history on time-based candle charts too and calculate after releasing the source lock. History survives raw-trade eviction and studies attached later; `footprints_from` keeps its copying interface. ([#2967](https://github.com/userFRM/egui-charts/issues/2967))

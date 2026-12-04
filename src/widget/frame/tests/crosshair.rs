@@ -2564,3 +2564,55 @@ fn hovering_a_legend_row_hides_the_crosshair() {
     );
     assert!(magenta(&over_plot), "no crosshair over the plot");
 }
+
+/// With a drawing tool and the magnet on, the crosshair's horizontal line sits on the OHLC
+/// point the next anchor would snap to, as TradingView's does.
+#[test]
+fn magnet_crosshair_sits_on_the_nearest_ohlc_point_with_a_drawing_tool() {
+    use crate::drawings::DrawingToolType;
+    use crate::model::LineStyle;
+    use crate::widget::SeriesId;
+
+    let ctx = egui::Context::default();
+    let mut chart = chart(&[100.0], &[200.0]);
+    chart.config.show_volume = false;
+    chart.chart_options.tooltip.enabled = false;
+    chart.chart_options.crosshair.horz_line_color = egui::Color32::MAGENTA;
+    chart.chart_options.crosshair.horz_line_style = LineStyle::Solid;
+    // Four distinct values on the hovered bar make the nearest one unambiguous.
+    let mut bars = chart.bars(SeriesId::MAIN).to_vec();
+    bars[50] = crate::model::Bar::new(bars[50].time, 100.0, 200.0, 80.0, 120.0, 1.0);
+    chart.set_data(SeriesId::MAIN, bars);
+    chart.drawings_mut().options.magnet_mode = true;
+    chart.drawings_mut().options.strong_magnet = true;
+    chart
+        .drawings_mut()
+        .set_active_tool(Some(DrawingToolType::TrendLine));
+    frame(&ctx, &mut chart, 0.0, vec![Event::PointerGone]);
+    chart.drain_events().for_each(drop);
+    let map = chart.get_chart_mapping();
+    let hovered = 125.0;
+    let expected = map.price.price_to_y(120.0);
+    assert!(
+        (map.price.price_to_y(hovered) - expected).abs() > 1.0,
+        "the pointer must start clear of the nearest OHLC"
+    );
+    let pointer = Pos2::new(map.idx_to_x(50), map.price.price_to_y(hovered));
+    let painted = shapes(&ctx, &mut chart, 0.1, vec![Event::PointerMoved(pointer)]);
+    let lines: Vec<_> = painted
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, stroke }
+                if stroke.color == egui::Color32::MAGENTA && points[0].y == points[1].y =>
+            {
+                Some(points[0].y)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!lines.is_empty(), "no horizontal crosshair line");
+    assert!(
+        lines.iter().all(|line| (*line - expected).abs() < 0.01),
+        "{lines:?} vs {expected}"
+    );
+}

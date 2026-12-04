@@ -3676,6 +3676,14 @@ impl DemoApp {
             self.size_range_interval();
             self.annotate();
         }
+        self.selection_toolbar.set_templates(
+            self.drawing_toolbar
+                .state
+                .templates
+                .iter()
+                .map(|template| (template.id.clone(), template.name.clone()))
+                .collect(),
+        );
         if !self.keyboard_dialog_open()
             && let Some(action) = self.selection_toolbar.show_and_apply(ui, &mut self.chart)
         {
@@ -3965,6 +3973,36 @@ impl DemoApp {
         ctx: &egui::Context,
         action: DrawingContextMenuAction,
     ) {
+        match &action {
+            DrawingContextMenuAction::ApplyTemplate(key) => {
+                if let Some(template) = self
+                    .drawing_templates
+                    .templates
+                    .entries()
+                    .get(key)
+                    .cloned()
+                {
+                    if self.chart.drawings().sel_drawing().is_some() {
+                        self.load_drawing_template(template);
+                    } else {
+                        let tool = template.settings.tool_type;
+                        self.chart
+                            .drawings_mut()
+                            .tool_defaults
+                            .insert(tool, template);
+                        self.chart.drawings_mut().tool_current.remove(&tool);
+                    }
+                }
+                return;
+            }
+            DrawingContextMenuAction::DeleteTemplate(key) => {
+                if let Err(error) = self.drawing_templates.templates.delete(key) {
+                    self.notify(error);
+                }
+                return;
+            }
+            _ => {}
+        }
         // The library selects the right-clicked drawing, so the selected id is
         // the menu's target.
         let Some(id) = self.chart.drawings().sel_drawing() else {

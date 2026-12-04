@@ -157,6 +157,17 @@ impl TemplateMenu {
         .on_hover_text(l10n::text(ui.ctx(), &label))
     }
 
+    /// The frame the shared template menus open in, so every surface draws the same one.
+    pub(crate) fn popup_frame(ui: &Ui, theme: &Theme) -> egui::Frame {
+        egui::Frame::popup(ui.style())
+            .fill(theme.ui.panel_bg)
+            .corner_radius(theme.radius.md as u8)
+            .stroke(egui::Stroke::new(
+                DESIGN_TOKENS.stroke.hairline,
+                theme.ui.border_control,
+            ))
+    }
+
     fn draw_menu<T, F>(
         &mut self,
         ui: &mut Ui,
@@ -176,13 +187,7 @@ impl TemplateMenu {
             .sizing
             .settings_dialog
             .template_menu_max_height;
-        let frame = egui::Frame::popup(ui.style())
-            .fill(theme.ui.panel_bg)
-            .corner_radius(theme.radius.md as u8)
-            .stroke(egui::Stroke::new(
-                DESIGN_TOKENS.stroke.hairline,
-                theme.ui.border_control,
-            ));
+        let frame = Self::popup_frame(ui, theme);
         // The button sits in the footer, so the menu opens above it.
         let mut open = self.open;
         egui::Popup::menu(button)
@@ -283,7 +288,7 @@ impl TemplateMenu {
     /// One row of the template menu, flat as TradingView draws them: no frame, a fill only under
     /// the pointer. A template row carries its delete at the right edge. Returns whether the row
     /// or only its delete was clicked.
-    fn row(
+    pub(crate) fn row(
         ui: &mut Ui,
         theme: &Theme,
         label: &str,

@@ -13,8 +13,19 @@ pub use crate::drawings::DrawingTemplate;
 /// The key prefix that keeps each drawing tool's templates apart, so two tools may both save a
 /// template called "Mine" without replacing each other.
 pub fn drawing_template_prefix(template: &DrawingTemplate) -> String {
-    let tool = template.settings.tool_type.as_str();
-    match &template.settings.custom_tool {
+    drawing_template_key_prefix(
+        template.settings.tool_type,
+        template.settings.custom_tool.as_deref(),
+    )
+}
+
+/// The key prefix of `tool`'s templates, or of its `custom_tool`'s, apart from another tool's.
+pub fn drawing_template_key_prefix(
+    tool: crate::drawings::DrawingToolType,
+    custom_tool: Option<&str>,
+) -> String {
+    let tool = tool.as_str();
+    match custom_tool {
         Some(custom) => format!("{tool} / {custom} / "),
         None => format!("{tool} / "),
     }

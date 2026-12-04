@@ -26,48 +26,6 @@ use crate::widget::tool_interaction::cursor_modes::CursorModeState;
 use egui::{Painter, Pos2, Rect, Response, Ui};
 
 impl Chart {
-    /// The rectangle of `drawing`'s readout card at its last painted anchors, with the card's text
-    /// and pane clip as painted, or `None` without a card or before its pane has been drawn.
-    #[cfg(feature = "ui")]
-    pub(crate) fn line_measurement_card_rect(
-        &self,
-        ui: &Ui,
-        drawing: &crate::drawings::Drawing,
-    ) -> Option<Rect> {
-        if !drawing.tool_type.supports_line_measurements() {
-            return None;
-        }
-        let clip = *self.drawings.pane_clips.get(&drawing.pane)?;
-        let timescale = self.state.time_scale();
-        // The pane holding the main series is painted without an id.
-        let pane = self
-            .owner_pane(drawing)
-            .filter(|pane| *pane != self.main_series_pane());
-        let price_member = self.pane_price_member(pane);
-        drawing.line_measurement_card_rect(
-            &ui.painter().with_clip_rect(clip),
-            &ChartView {
-                price_formatter: price_member
-                    .and_then(|id| self.series_price_formatter(id))
-                    .as_deref(),
-                time_formatter: None,
-                bar_seconds: 0,
-                instrument: price_member.and(self.instrument()),
-                bars: self.state.shown(),
-                revision: self.state.revision(),
-                bar_to_x: &|bar| timescale.idx_to_coord_precise(bar, clip.min.x, clip.width()),
-                bar_spacing: timescale.bar_spacing(),
-                // The card's text and place read the anchors' screen points, not these.
-                price_to_y: &|_| 0.0,
-                y_to_price: &|_| 0.0,
-                time_axis: self.horizontal_scale.is_none(),
-                executions: None,
-                timeframe: None,
-                finer: &[],
-            },
-        )
-    }
-
     /// The price series whose axis `pane`'s drawings share: the main series in the main pane, else
     /// the pane's first visible price series. `None` in a pane of studies only, whose drawings keep
     /// their own units, without a series' formatter or the instrument's pips, ticks and precision.
@@ -1976,22 +1934,6 @@ mod tests {
                 }),
                 "{row}: {readouts:?}"
             );
-            if kept {
-                continue;
-            }
-            // The card the selection toolbar keeps clear of is the painted one, without ticks too.
-            let card = |chart: &crate::widget::Chart| {
-                let mut card = None;
-                ctx.run_ui(Default::default(), |ui| {
-                    card = chart.line_measurement_card_rect(ui, &chart.drawings().drawings[0]);
-                })
-                .drop_without_applying_deltas();
-                card
-            };
-            let with_instrument = card(&chart);
-            chart.set_instrument(None);
-            assert!(with_instrument.is_some(), "{row}");
-            assert_eq!(with_instrument, card(&chart), "{row}");
         }
     }
 }

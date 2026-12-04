@@ -80,6 +80,10 @@ pub enum DrawingContextMenuAction {
     Clone,
     /// Delete drawing
     Delete,
+    /// Apply the saved drawing template stored under this key.
+    ApplyTemplate(String),
+    /// Delete the saved drawing template stored under this key.
+    DeleteTemplate(String),
 }
 
 /// Drawing context menu state

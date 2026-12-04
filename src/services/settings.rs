@@ -94,6 +94,10 @@ pub struct UserSettings {
     /// [`Self::drawing_favorites_anchored_bottom`] is set. A non-finite position reads as `None`.
     #[serde(deserialize_with = "known_or_unset")]
     pub drawing_favorites_pos: Option<(f32, f32)>,
+    /// The top-left corner of the drawing quick-settings panel, in logical points, where the user
+    /// left it; `None` until it has been shown. A non-finite position reads as `None`.
+    #[serde(deserialize_with = "known_or_unset")]
+    pub drawing_quick_pos: Option<(f32, f32)>,
     /// Whether the favourites strip keeps its distance to the bottom of the window rather than to
     /// its top; set while the user leaves the strip in the lower half.
     pub drawing_favorites_anchored_bottom: bool,
@@ -186,6 +190,7 @@ impl Default for UserSettings {
             cursor_favorites: Vec::new(),
             drawing_favorites_hidden: false,
             drawing_favorites_pos: None,
+            drawing_quick_pos: None,
             drawing_favorites_anchored_bottom: false,
             magnet_hint_dismissed: false,
             magnet_mode: false,
@@ -347,7 +352,7 @@ impl UserSettings {
 
     /// The settings as [`from_json`](Self::from_json) reads back what [`to_json`](Self::to_json)
     /// writes: JSON has no non-finite numbers, so a replay position with such a speed and such a
-    /// favourites position are unset.
+    /// favourites or quick-panel position are unset.
     fn as_read_back(&self) -> Cow<'_, Self> {
         let speed = self
             .replay_session
@@ -356,7 +361,10 @@ impl UserSettings {
         let pos = self
             .drawing_favorites_pos
             .is_some_and(|(x, y)| !x.is_finite() || !y.is_finite());
-        if !speed && !pos {
+        let quick = self
+            .drawing_quick_pos
+            .is_some_and(|(x, y)| !x.is_finite() || !y.is_finite());
+        if !speed && !pos && !quick {
             return Cow::Borrowed(self);
         }
         let mut settings = self.clone();
@@ -365,6 +373,9 @@ impl UserSettings {
         }
         if pos {
             settings.drawing_favorites_pos = None;
+        }
+        if quick {
+            settings.drawing_quick_pos = None;
         }
         Cow::Owned(settings)
     }
@@ -881,6 +892,13 @@ mod tests {
                 "infinite position",
                 UserSettings {
                     drawing_favorites_pos: Some((f32::INFINITY, 0.0)),
+                    ..UserSettings::default()
+                },
+            ),
+            (
+                "NaN quick panel position",
+                UserSettings {
+                    drawing_quick_pos: Some((0.0, f32::NAN)),
                     ..UserSettings::default()
                 },
             ),

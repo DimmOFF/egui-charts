@@ -3676,13 +3676,27 @@ impl Chart {
                     .local_idx_at_x(hover_pos.x, visible_data.len())
                     .map(|local| start_idx + local)
                     .filter(|index| Some(self.state.shown()[*index].time) == crosshair_time);
-                let snapped = if price_rect.contains(hover_pos) {
+                let mut snapped = if price_rect.contains(hover_pos) {
                     index.map_or(hover_pos, |index| {
                         self.snap_crosshair(hover_pos, &price_map, index)
                     })
                 } else {
                     hover_pos
                 };
+                // With a drawing tool and the magnet on, the horizontal line sits on the point
+                // the next anchor will snap to, as TradingView's does.
+                #[cfg(feature = "drawings")]
+                if drawing_tool_active
+                    && self.drawings.magnet_enabled()
+                    && let Some(target) = self
+                        .drawings
+                        .snap_targets
+                        .iter()
+                        .filter(|target| target.is_finite())
+                        .min_by(|a, b| (a.y - snapped.y).abs().total_cmp(&(b.y - snapped.y).abs()))
+                {
+                    snapped.y = target.y;
+                }
                 self.last_crosshair = crosshair_time.or(whitespace_time).map(|time| {
                     let main = price_rect.contains(hover_pos) && !volume_rect.contains(hover_pos);
                     (time, main.then(|| price_map.y_to_price(snapped.y)))

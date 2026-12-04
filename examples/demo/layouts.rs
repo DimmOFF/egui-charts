@@ -873,6 +873,10 @@ impl DemoApp {
         settings.cursor_favorites = toolbar.cursor_favorites.clone();
         settings.drawing_favorites_hidden = !toolbar.floating_visible;
         settings.drawing_favorites_pos = toolbar.floating_pos.map(|pos| (pos.x, pos.y));
+        settings.drawing_quick_pos = {
+            let pos = self.selection_toolbar.position();
+            Some((pos.x, pos.y))
+        };
         settings.drawing_favorites_anchored_bottom = toolbar.floating_anchored_bottom;
         settings.magnet_hint_dismissed = toolbar.magnet_hint_dismissed;
         settings.layout = Some(self.layout_tabs[self.layout_tab].name.clone())
@@ -921,6 +925,9 @@ impl DemoApp {
             .map(|(x, y)| egui::pos2(x, y));
         toolbar.floating_anchored_bottom = settings.drawing_favorites_anchored_bottom;
         toolbar.magnet_hint_dismissed |= settings.magnet_hint_dismissed;
+        if let Some((x, y)) = settings.drawing_quick_pos {
+            self.selection_toolbar.set_position(egui::pos2(x, y));
+        }
         self.top_toolbar.layout_menu.autosave = settings.layout_autosave;
         self.top_toolbar.layout_menu.favorites = settings.layout_favorites;
         let mut preferences =
@@ -1236,6 +1243,21 @@ mod tests {
         app.object_tree.state_mut().drawing_sort.clear();
         app.apply_user_settings(&ctx, UserSettings::from_json(&json).unwrap());
         assert_eq!(app.object_tree.state().drawing_sort, sorted);
+    }
+
+    /// The drawing quick panel comes back where the user left it.
+    #[test]
+    fn drawing_quick_panel_position_is_kept_with_the_user_settings() {
+        let ctx = egui::Context::default();
+        let mut app = DemoApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        app.selection_toolbar.set_position(egui::pos2(321.0, 123.0));
+        let json = app.user_settings().to_json();
+        app.selection_toolbar.set_position(egui::pos2(0.0, 0.0));
+        app.apply_user_settings(&ctx, UserSettings::from_json(&json).unwrap());
+        assert_eq!(
+            app.selection_toolbar.position(),
+            egui::pos2(321.0, 123.0)
+        );
     }
 
     #[test]

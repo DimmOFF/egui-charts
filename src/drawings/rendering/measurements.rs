@@ -136,18 +136,6 @@ impl Drawing {
         }
     }
 
-    /// The rectangle the readout card covers when `painter` clips to the drawing's pane, or
-    /// `None` without a card. Computed on demand for what must stay clear of the card.
-    #[cfg(feature = "ui")]
-    pub(crate) fn line_measurement_card_rect(
-        &self,
-        painter: &egui::Painter,
-        view: &ChartView,
-    ) -> Option<Rect> {
-        let (_, align, pos, size) = self.line_measurement_card(painter, view)?;
-        Some(card_rect(painter.clip_rect(), align, pos, size))
-    }
-
     /// The readout card's text, the point and alignment that place it, and its size.
     fn line_measurement_card(
         &self,

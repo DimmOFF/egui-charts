@@ -51,6 +51,8 @@ pub struct IndicatorSettingsDialog {
     intervals: Vec<Timeframe>,
     overlay: bool,
     price_scale: bool,
+    /// Whether the study computes its colours, so the Style tab shows no colour pickers.
+    style_colors_editable: bool,
     original: Option<crate::studies::StudySettingsSnapshot>,
     previewed: Option<StudyEdit>,
     /// The whole study as opened, the source of the parts a template does not override.
@@ -76,6 +78,7 @@ impl Default for IndicatorSettingsDialog {
             intervals: Vec::new(),
             overlay: false,
             price_scale: false,
+            style_colors_editable: true,
             original: None,
             previewed: None,
             template: None,
@@ -195,6 +198,7 @@ impl IndicatorSettingsDialog {
             .collect();
         self.overlay = study.is_overlay();
         self.price_scale = study.scale() == StudyScale::Main;
+        self.style_colors_editable = study.style_colors_editable();
         self.current_interval = interval;
         self.template = Some(StudyTemplate::from_study(study));
         self.save_name = None;
@@ -639,6 +643,7 @@ impl IndicatorSettingsDialog {
                         }
                         Tab::Style => {
                             let theme = ui.active_theme();
+                            let colors = self.style_colors_editable;
                             let mut first = true;
                             if !edit.settings.plots.is_empty() {
                                 section_heading(ui, "Plots", first);
@@ -653,7 +658,9 @@ impl IndicatorSettingsDialog {
                                 ui.push_id(line, |ui| {
                                     ui.horizontal(|ui| {
                                         let shown = checkbox(ui, &mut plot.visible, "");
-                                        colour_well(ui, &mut plot.color).labelled_by(shown.id);
+                                        if colors {
+                                            colour_well(ui, &mut plot.color).labelled_by(shown.id);
+                                        }
                                         let label = ui.add(
                                             egui::Label::new(l10n::text(ui.ctx(), &name))
                                                 .truncate(),
@@ -749,7 +756,9 @@ impl IndicatorSettingsDialog {
                                             ui.push_id(("variant", index), |ui| {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.label(l10n::text(ui.ctx(), &variant.name));
-                                                    colour_well(ui, &mut variant.color);
+                                                    if colors {
+                                                        colour_well(ui, &mut variant.color);
+                                                    }
                                                     width_picker(ui, &mut variant.width);
                                                 });
                                             });
@@ -770,8 +779,10 @@ impl IndicatorSettingsDialog {
                                 ui.push_id(("level", index), |ui| {
                                     ui.horizontal_wrapped(|ui| {
                                         let shown = checkbox(ui, &mut level.visible, "");
-                                        colour_well(ui, &mut level.color)
-                                            .accessible_name(l10n::text(ui.ctx(), "Level colour"));
+                                        if colors {
+                                            colour_well(ui, &mut level.color)
+                                                .accessible_name(l10n::text(ui.ctx(), "Level colour"));
+                                        }
                                         let label = ui.label(l10n::text(ui.ctx(), caption));
                                         shown.labelled_by(label.id);
                                         let mut value = level.value.unwrap_or(drawn);
@@ -799,8 +810,10 @@ impl IndicatorSettingsDialog {
                                         &mut edit.settings.fill_between_levels,
                                         l10n::text(ui.ctx(), "Fill between levels"),
                                     );
-                                    colour_well(ui, &mut edit.settings.level_fill_color)
-                                        .accessible_name(l10n::text(ui.ctx(), "Fill colour"));
+                                    if colors {
+                                        colour_well(ui, &mut edit.settings.level_fill_color)
+                                            .accessible_name(l10n::text(ui.ctx(), "Fill colour"));
+                                    }
                                 });
                             }
                             // A fill is its own style row, as TradingView lists `Bands Fill #1`.
@@ -820,14 +833,16 @@ impl IndicatorSettingsDialog {
                                                 &[("number", (index + 1).to_string())],
                                             ),
                                         );
-                                        colour_well(ui, &mut fill.color)
-                                            .accessible_name(l10n::text(ui.ctx(), "Band colour"));
-                                        // A two-colour fill, as Ichimoku's cloud declares, shows
-                                        // its second swatch, but nothing invents one.
-                                        if let Some(color) = &mut fill.inverted_color {
-                                            colour_well(ui, color).accessible_name(
-                                                l10n::text(ui.ctx(), "Band colour below"),
-                                            );
+                                        if colors {
+                                            colour_well(ui, &mut fill.color)
+                                                .accessible_name(l10n::text(ui.ctx(), "Band colour"));
+                                            // A two-colour fill, as Ichimoku's cloud declares, shows
+                                            // its second swatch, but nothing invents one.
+                                            if let Some(color) = &mut fill.inverted_color {
+                                                colour_well(ui, color).accessible_name(
+                                                    l10n::text(ui.ctx(), "Band colour below"),
+                                                );
+                                            }
                                         }
                                     });
                                 });
@@ -857,7 +872,9 @@ impl IndicatorSettingsDialog {
                                             ));
                                     }
                                 }
-                                if let Some(color) = &mut edit.settings.background {
+                                if colors
+                                    && let Some(color) = &mut edit.settings.background
+                                {
                                     colour_well(ui, color)
                                         .accessible_name(l10n::text(ui.ctx(), "Pane tint colour"));
                                 }
@@ -876,17 +893,19 @@ impl IndicatorSettingsDialog {
                                                     .unwrap_or("Gradient"),
                                             ),
                                         );
-                                        for (end, color) in fill.colors.iter_mut().enumerate() {
-                                            colour_well(ui, color).accessible_name(
-                                                l10n::text(
-                                                    ui.ctx(),
-                                                    if end == 0 {
-                                                        "First colour"
-                                                    } else {
-                                                        "Second colour"
-                                                    },
-                                                ),
-                                            );
+                                        if colors {
+                                            for (end, color) in fill.colors.iter_mut().enumerate() {
+                                                colour_well(ui, color).accessible_name(
+                                                    l10n::text(
+                                                        ui.ctx(),
+                                                        if end == 0 {
+                                                            "First colour"
+                                                        } else {
+                                                            "Second colour"
+                                                        },
+                                                    ),
+                                                );
+                                            }
                                         }
                                     });
                                 });

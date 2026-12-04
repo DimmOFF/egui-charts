@@ -727,6 +727,9 @@ impl Indicator for ConfiguredStudy {
     fn script_editable(&self) -> bool {
         self.study.script_editable()
     }
+    fn style_colors_editable(&self) -> bool {
+        self.study.style_colors_editable()
+    }
     fn set_script_source(&mut self, source: &str) -> Result<(), String> {
         self.study.set_script_source(source)
     }
@@ -1150,6 +1153,9 @@ impl Indicator for ConfiguredStudy {
             .unwrap_or_else(|| self.study.values())
     }
     fn colors(&self) -> Vec<Color32> {
+        if !self.study.style_colors_editable() {
+            return self.study.colors();
+        }
         self.settings.plots.iter().map(|plot| plot.color).collect()
     }
     fn set_colors(&mut self, colors: Vec<Color32>) {
@@ -1187,6 +1193,11 @@ impl Indicator for ConfiguredStudy {
             plot.visible &= output.is_none_or(|output| output.visible);
             plot
         });
+        // A script that computes its colours draws them itself; a saved Style colour would
+        // otherwise keep shadowing an input the user changed.
+        if !self.study.style_colors_editable() {
+            plot.color = self.study.plot_style(line).color;
+        }
         if self.study.is_volume() {
             plot.visible &= self.study.plot_style(line).visible;
         }
@@ -1272,6 +1283,7 @@ impl Indicator for ConfiguredStudy {
         self.study.plot_text(line, bar)
     }
     fn fills(&self) -> Vec<super::StudyFill> {
+        let editable = self.study.style_colors_editable();
         self.study
             .fills()
             .into_iter()
@@ -1281,24 +1293,29 @@ impl Indicator for ConfiguredStudy {
                     if !style.visible {
                         return None;
                     }
-                    fill.color = style.color;
-                    fill.inverted_color = style.inverted_color;
+                    if editable {
+                        fill.color = style.color;
+                        fill.inverted_color = style.inverted_color;
+                    }
                 }
                 Some(fill)
             })
             .collect()
     }
     fn gradients(&self) -> Vec<super::StudyGradient> {
+        let editable = self.study.style_colors_editable();
         self.study
             .gradients()
             .into_iter()
             .enumerate()
             .map(|(index, mut fill)| {
                 if let Some(style) = self.settings.gradients.get(index) {
-                    fill.colors = if style.visible {
+                    fill.colors = if !style.visible {
+                        [Color32::TRANSPARENT; 2]
+                    } else if editable {
                         style.colors
                     } else {
-                        [Color32::TRANSPARENT; 2]
+                        fill.colors
                     };
                 }
                 fill
@@ -1373,6 +1390,19 @@ impl Indicator for ConfiguredStudy {
         settings.user_edit_enabled = Some(self.user_edit_enabled());
         // A study can declare a band after its settings were last applied.
         match_declared_styles(self.study.as_ref(), &mut settings);
+        if !self.study.style_colors_editable() {
+            // Colours the script computes are the run's, not the saved styles'.
+            for (line, plot) in settings.plots.iter_mut().enumerate() {
+                plot.color = self.study.plot_style(line).color;
+            }
+            for (style, fill) in settings.fills.iter_mut().zip(self.study.fills()) {
+                style.color = fill.color;
+                style.inverted_color = fill.inverted_color;
+            }
+            for (style, gradient) in settings.gradients.iter_mut().zip(self.study.gradients()) {
+                style.colors = gradient.colors;
+            }
+        }
         settings
     }
     fn apply_settings(
@@ -1529,9 +1559,14 @@ impl Indicator for ConfiguredStudy {
             .retain(|&line| line < settings.plots.len());
         settings.price_line_plots.sort_unstable();
         settings.price_line_plots.dedup();
-        // Unchanged plot colours must retain any per-bar palette stored by the study.
-        for (line, plot) in settings.plots.iter().enumerate() {
-            if plot.color != edited.study.plot_style(line).color {
+        // Unchanged plot colours must retain any per-bar palette stored by the study. A script
+        // that computes its colours keeps the run's, since a saved one would shadow an input.
+        let editable = edited.study.style_colors_editable();
+        for (line, plot) in settings.plots.iter_mut().enumerate() {
+            let live = edited.study.plot_style(line).color;
+            if !editable {
+                plot.color = live;
+            } else if plot.color != live {
                 edited.study.set_color(line, plot.color);
             }
         }

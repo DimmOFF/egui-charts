@@ -1,6 +1,7 @@
 ﻿//! A parsed Pine script as a chart study: its plots become lines, `fill` becomes a band and
 //! `plotshape` becomes text labels.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +14,7 @@ use egui_charts::studies::{
 };
 
 use crate::Script;
-use crate::ast::InputDecl;
+use crate::ast::{Block, Expr, InputDecl, Program, Stmt};
 use crate::runtime::{
     Context, DrawingKind, DrawingOutput, RunOutput, SecurityData, ShapeMark, pine_period,
 };
@@ -84,6 +85,8 @@ pub struct PineStudy {
     context: Context,
     name: String,
     overlay: bool,
+    /// Whether the Style tab can change the plot and fill colours, or the script computes them.
+    style_colors_editable: bool,
     values: IndicatorValues,
     colors: Vec<Color32>,
     line_names: Vec<String>,
@@ -215,18 +218,148 @@ fn stored(output: RunOutput, bars: usize) -> Stored {
     }
 }
 
+/// Whether the Style tab can change the script's colours. Colours computed at run time, as
+/// `input.color` and `chart.fg_color` make them, are the script's own: TradingView hides every
+/// colour picker then, and so does the settings dialog.
+fn style_colors_editable(program: &Program) -> bool {
+    let mut assigned = Vec::new();
+    assignments(&program.body, &mut assigned);
+    let mut constants = HashMap::new();
+    // A variable may name one declared further down or below it; a few passes settle them.
+    for _ in 0..assigned.len().max(1) {
+        let mut changed = false;
+        for (name, value) in &assigned {
+            let now = is_constant(value, &constants);
+            if constants.insert(name.clone(), now) != Some(now) {
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut editable = true;
+    crate::ast::visit_stmts(&program.body, &mut |expr| {
+        let Expr::Call { callee, args, .. } = expr else {
+            return;
+        };
+        let name = callee.last().map_or("", String::as_str);
+        let colors: Vec<&Expr> = match name {
+            "plot" | "plotcandle" | "plotbar" | "fill" | "hline" => args
+                .iter()
+                .filter(|arg| {
+                    matches!(
+                        arg.name.as_deref(),
+                        Some("color" | "wickcolor" | "bordercolor")
+                    )
+                })
+                .map(|arg| &arg.value)
+                .collect(),
+            "bgcolor" | "barcolor" => args.first().map(|arg| &arg.value).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        if colors
+            .iter()
+            .any(|color| !is_constant(color, &constants))
+        {
+            editable = false;
+        }
+    });
+    editable
+}
+
+/// Every assignment a script makes, including the ones in branches and functions.
+fn assignments(body: &Block, out: &mut Vec<(String, Expr)>) {
+    for statement in body {
+        match statement {
+            Stmt::Assign { name, value, .. } => out.push((name.clone(), value.clone())),
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                assignments(then, out);
+                if let Some(otherwise) = otherwise {
+                    assignments(otherwise, out);
+                }
+            }
+            Stmt::For { body, .. } | Stmt::ForIn { body, .. } | Stmt::While { body, .. } => {
+                assignments(body, out);
+            }
+            Stmt::Function(function) => assignments(&function.body, out),
+            _ => {}
+        }
+    }
+}
+
+/// Whether an expression is one of the script's fixed values, which the Style tab can offer,
+/// rather than a value whose components a run computes.
+fn is_constant(expr: &Expr, variables: &HashMap<String, bool>) -> bool {
+    match expr {
+        Expr::Number(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Color(_) | Expr::Na => true,
+        Expr::Ident(name) => variables.get(name).copied().unwrap_or(false),
+        Expr::Member { target, name } => match target.as_ref() {
+            Expr::Ident(namespace) if namespace == "color" => {
+                crate::builtins::color_constant(name).is_some()
+            }
+            _ => false,
+        },
+        Expr::Call { callee, args, .. } => {
+            let mut path = callee.iter().map(String::as_str);
+            match (path.next(), path.next()) {
+                // An input is a value the user picks at run time, not a constant of the script.
+                (Some("input"), _) => false,
+                (Some("color"), Some("new")) => {
+                    args.first()
+                        .is_some_and(|arg| is_constant(&arg.value, variables))
+                        && args.get(1).is_none_or(|arg| is_constant(&arg.value, variables))
+                }
+                (Some("color"), Some("rgb")) => {
+                    args.iter().all(|arg| is_constant(&arg.value, variables))
+                }
+                _ => false,
+            }
+        }
+        Expr::Unary { value, .. } => is_constant(value, variables),
+        Expr::Binary { left, right, .. } => {
+            is_constant(left, variables) && is_constant(right, variables)
+        }
+        Expr::Ternary {
+            then, otherwise, ..
+        } => is_constant(then, variables) && is_constant(otherwise, variables),
+        Expr::If {
+            then, otherwise, ..
+        } => {
+            block_constant(then, variables)
+                && otherwise
+                    .as_ref()
+                    .is_none_or(|block| block_constant(block, variables))
+        }
+        Expr::Switch { arms, .. } => arms.iter().all(|arm| block_constant(&arm.body, variables)),
+        _ => false,
+    }
+}
+
+/// The value a block answers with, as its last statement's value.
+fn block_constant(body: &Block, variables: &HashMap<String, bool>) -> bool {
+    match body.last() {
+        Some(Stmt::Expr(value)) => is_constant(value, variables),
+        _ => false,
+    }
+}
+
 impl PineStudy {
     /// Parses `source` as a study, or describes the syntax it cannot read.
     pub fn new(source: &str) -> Result<Self, String> {
         let script = Script::parse(source)?;
         let name = script.program().title.clone();
         let overlay = script.program().overlay;
+        let style_colors_editable = style_colors_editable(script.program());
         let inputs = script.inputs().iter().map(study_input).collect();
         Ok(Self {
             script: Arc::new(script),
             context: Context::default(),
             name,
             overlay,
+            style_colors_editable,
             values: IndicatorValues::new(),
             colors: Vec::new(),
             line_names: Vec::new(),
@@ -273,6 +406,7 @@ impl PineStudy {
             .collect();
         self.name = script.program().title.clone();
         self.overlay = script.program().overlay;
+        self.style_colors_editable = style_colors_editable(script.program());
         self.script = Arc::new(script);
         self.inputs = inputs;
         for (id, value) in previous {
@@ -378,6 +512,10 @@ impl Indicator for PineStudy {
 
     fn script_editable(&self) -> bool {
         true
+    }
+
+    fn style_colors_editable(&self) -> bool {
+        self.style_colors_editable
     }
 
     fn set_script_source(&mut self, source: &str) -> Result<(), String> {
@@ -1016,6 +1154,7 @@ mod tests {
         let mut study = ConfiguredStudy::new(Box::new(
             PineStudy::new("indicator(\"T\")\nplot(close, color=color.red)\n").unwrap(),
         ));
+        assert!(study.style_colors_editable());
         study.calculate(&bars(&[1.0, 2.0, 3.0]));
         assert_eq!(study.plot_style(0).color, Color32::RED);
         assert_eq!(
@@ -1034,6 +1173,58 @@ mod tests {
             None,
             "the script's red no longer wins over the Style tab"
         );
+    }
+
+    /// A script that colours its plots from inputs draws those colours itself, so the Style tab
+    /// hides its pickers and a changed input reaches the chart.
+    #[test]
+    fn input_colours_hide_the_style_pickers_and_follow_the_input() {
+        use egui_charts::studies::{ConfiguredStudy, Indicator};
+
+        let source = "indicator(\"T\", overlay=true)\ncol = input.color(color.red, \"Colour\")\np1 = plot(close, color=col)\np2 = plot(open, color=col)\nfill(p1, p2, color=color.new(col, 90))\n";
+        let mut study = ConfiguredStudy::new(Box::new(PineStudy::new(source).unwrap()));
+        assert!(!study.style_colors_editable());
+        let data = bars(&[1.0, 2.0, 3.0]);
+        study.calculate(&data);
+        assert_eq!(study.plot_style(0).color, Color32::RED);
+
+        let id = study
+            .inputs()
+            .into_iter()
+            .find(|input| input.label == "Colour")
+            .expect("the colour input")
+            .id;
+        let settings = study.settings();
+        study
+            .apply_settings(&[(id, InputValue::Color(Color32::BLUE))], settings)
+            .unwrap();
+        assert_eq!(
+            study
+                .inputs()
+                .into_iter()
+                .find(|input| input.label == "Colour")
+                .unwrap()
+                .value,
+            InputValue::Color(Color32::BLUE)
+        );
+        study.calculate(&data);
+
+        assert_eq!(study.plot_style(0).color, Color32::BLUE);
+        assert_eq!(study.plot_style(1).color, Color32::BLUE);
+        assert_eq!(study.settings().plots[0].color, Color32::BLUE);
+        let fill = study.fills()[0].color;
+        let [red, green, blue, _] = fill.to_srgba_unmultiplied();
+        assert_eq!((red, green, blue), (0, 0, 255));
+    }
+
+    /// Fixed colours stay editable, including one chosen by a condition or an input switch.
+    #[test]
+    fn fixed_colours_keep_the_style_pickers() {
+        let study = PineStudy::new(
+            "indicator(\"T\")\nalpha = 40\nshow = input.bool(true, \"Show\")\nplot(close, color=show ? color.red : color.green)\nplot(open, color=color.new(color.blue, alpha))\n",
+        )
+        .unwrap();
+        assert!(study.style_colors_editable());
     }
 
     /// A script's band is one style row, and its switch takes the fill off the chart.

@@ -203,6 +203,13 @@ pub trait Indicator: Send {
         true
     }
 
+    /// Whether the Style tab may change this study's colours. A script that computes them at
+    /// run time, from an `input.color` or `chart.fg_color` for instance, draws its own colours
+    /// and hides the pickers, as TradingView does. The default keeps them editable.
+    fn style_colors_editable(&self) -> bool {
+        true
+    }
+
     /// Whether this study is a script the host's editor can open. The legend then offers an edit
     /// button beside the study's settings, and the host is asked to open the study's source.
     fn script_editable(&self) -> bool {

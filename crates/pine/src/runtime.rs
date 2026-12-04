@@ -200,7 +200,10 @@ struct PlotSlot {
 struct FillSlot {
     first: usize,
     second: usize,
+    /// The colour on the bars where the first line is at or above the second.
     color: Color32,
+    /// The colour on the other bars, when the script paints the two sides differently.
+    inverted_color: Option<Color32>,
 }
 
 #[derive(Clone, Debug)]
@@ -408,7 +411,11 @@ impl<'a> Evaluator<'a> {
                 first: FillBoundary::Plot(fill.first),
                 second: FillBoundary::Plot(fill.second),
                 color: fill.color,
-                inverted_color: None,
+                // One colour for both sides needs no second entry, and the Style tab can then
+                // recolour the whole band.
+                inverted_color: fill
+                    .inverted_color
+                    .filter(|inverted| *inverted != fill.color),
             })
             .collect();
         let shapes = self
@@ -3400,7 +3407,7 @@ impl<'a> Evaluator<'a> {
     }
 
     fn fill(&mut self, id: NodeId, args: &[Arg]) -> Value {
-        if self.fill_at.contains_key(&id) || args.len() < 2 {
+        if args.len() < 2 {
             return Value::Na;
         }
         let first = self.eval(&args[0].value);
@@ -3426,12 +3433,31 @@ impl<'a> Evaluator<'a> {
         if !shown {
             return Value::Na;
         }
-        self.fills.push(FillSlot {
-            first,
-            second,
-            color,
-        });
-        self.fill_at.insert(id, self.fills.len() - 1);
+        // The colour can follow which line is above, as `fill(a, b, color = a > b ? red : green)`
+        // does, so each side keeps the colour the script gives it on the bars where it is on top.
+        let first_above = self.plots[first].series.values[self.bar]
+            >= self.plots[second].series.values[self.bar];
+        let side = |fill: &mut FillSlot| {
+            if first_above {
+                fill.color = color;
+            } else {
+                fill.inverted_color = Some(color);
+            }
+        };
+        match self.fill_at.get(&id) {
+            Some(&slot) => side(&mut self.fills[slot]),
+            None => {
+                let mut fill = FillSlot {
+                    first,
+                    second,
+                    color,
+                    inverted_color: None,
+                };
+                side(&mut fill);
+                self.fills.push(fill);
+                self.fill_at.insert(id, self.fills.len() - 1);
+            }
+        }
         Value::Na
     }
 
@@ -4613,6 +4639,28 @@ mod tests {
         );
         assert_eq!(output.fills.len(), 1);
         assert_eq!(output.fills[0].color.a(), 51);
+    }
+
+    #[test]
+    fn fills_take_the_colour_of_the_line_on_top() {
+        let output = run(
+            "indicator(\"T\")\nslow = close\nfast = close > 1.5 ? 1.0 : 2.0\na = plot(slow)\nb = plot(fast)\nfill(a, b, color = slow > fast ? color.red : color.green)\n",
+            &[1.0, 2.0, 1.0],
+        );
+        assert_eq!(output.fills.len(), 1);
+        assert_eq!(output.fills[0].color, Color32::RED);
+        assert_eq!(output.fills[0].inverted_color, Some(Color32::GREEN));
+    }
+
+    #[test]
+    fn a_constant_fill_colour_covers_both_sides() {
+        let output = run(
+            "indicator(\"T\")\na = plot(close)\nb = plot(close + 1)\nfill(a, b, color=color.red)\n",
+            &[1.0, 2.0],
+        );
+        assert_eq!(output.fills.len(), 1);
+        assert_eq!(output.fills[0].color, Color32::RED);
+        assert_eq!(output.fills[0].inverted_color, None);
     }
 
     #[test]

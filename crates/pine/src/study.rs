@@ -14,7 +14,7 @@ use egui_charts::studies::{
 };
 
 use crate::Script;
-use crate::ast::{Block, Expr, InputDecl, Program, Stmt};
+use crate::ast::{Arg, Block, Expr, InputDecl, Program, Stmt};
 use crate::runtime::{
     Context, DrawingKind, DrawingOutput, RunOutput, SecurityData, ShapeMark, pine_period,
 };
@@ -244,20 +244,7 @@ fn style_colors_editable(program: &Program) -> bool {
             return;
         };
         let name = callee.last().map_or("", String::as_str);
-        let colors: Vec<&Expr> = match name {
-            "plot" | "plotcandle" | "plotbar" | "fill" | "hline" => args
-                .iter()
-                .filter(|arg| {
-                    matches!(
-                        arg.name.as_deref(),
-                        Some("color" | "wickcolor" | "bordercolor")
-                    )
-                })
-                .map(|arg| &arg.value)
-                .collect(),
-            "bgcolor" | "barcolor" => args.first().map(|arg| &arg.value).into_iter().collect(),
-            _ => Vec::new(),
-        };
+        let colors = color_arguments(name, args);
         if colors
             .iter()
             .any(|color| !is_constant(color, &constants))
@@ -266,6 +253,40 @@ fn style_colors_editable(program: &Program) -> bool {
         }
     });
     editable
+}
+
+/// The colour arguments a plot or fill call styles itself with, named or positional.
+fn color_arguments<'a>(name: &str, args: &'a [Arg]) -> Vec<&'a Expr> {
+    if matches!(name, "bgcolor" | "barcolor") {
+        return args
+            .iter()
+            .find(|arg| arg.name.as_deref() == Some("color"))
+            .or_else(|| args.first())
+            .map(|arg| &arg.value)
+            .into_iter()
+            .collect();
+    }
+    let mut colors: Vec<&Expr> = args
+        .iter()
+        .filter(|arg| {
+            matches!(
+                arg.name.as_deref(),
+                Some("color" | "wickcolor" | "bordercolor")
+            )
+        })
+        .map(|arg| &arg.value)
+        .collect();
+    let positional = match name {
+        "plot" | "fill" | "hline" => 2,
+        "plotcandle" | "plotbar" => 5,
+        _ => return Vec::new(),
+    };
+    if !args.iter().any(|arg| arg.name.as_deref() == Some("color"))
+        && let Some(arg) = args.get(positional).filter(|arg| arg.name.is_none())
+    {
+        colors.push(&arg.value);
+    }
+    colors
 }
 
 /// Every assignment a script makes, including the ones in branches and functions.
@@ -1225,6 +1246,18 @@ mod tests {
         )
         .unwrap();
         assert!(study.style_colors_editable());
+    }
+
+    /// Positional `color` arguments count as much as named ones.
+    #[test]
+    fn positional_colours_are_checked_too() {
+        let dynamic = PineStudy::new(
+            "indicator(\"T\")\ncol = input.color(color.red, \"c\")\nplot(close, \"c\", col)\n",
+        )
+        .unwrap();
+        assert!(!dynamic.style_colors_editable());
+        let fixed = PineStudy::new("indicator(\"T\")\nplot(close, \"c\", color.red)\n").unwrap();
+        assert!(fixed.style_colors_editable());
     }
 
     /// A script's band is one style row, and its switch takes the fill off the chart.

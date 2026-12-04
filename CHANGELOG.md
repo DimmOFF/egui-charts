@@ -505,6 +505,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- Indicator templates are stored under the study's name, so two studies can both save a template called "Mine" without replacing each other.
+
 - The "Save template as" list in the settings dialogs offers only the templates of the study or tool being edited, not every template in the store.
 
 - A colour picked in the colour picker applies without closing the palette; Escape or a click outside closes it.

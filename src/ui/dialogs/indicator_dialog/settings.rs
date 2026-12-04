@@ -203,6 +203,8 @@ impl IndicatorSettingsDialog {
         self.template = Some(StudyTemplate::from_study(study));
         self.template_menu.close();
         self.template_menu.set_name("");
+        // A template name is per study: two studies may both have a "Mine" without sharing it.
+        self.template_menu.set_key_prefix(format!("{}\u{1f}", self.title));
         self.tab = Tab::Inputs;
         self.sources.clear();
     }
@@ -2975,7 +2977,8 @@ mod tests {
             .state()
             .templates
             .entries()
-            .get("Mine")
+            .values()
+            .next()
             .cloned()
             .expect("the name form saves the template");
         assert_eq!(
@@ -3027,10 +3030,17 @@ mod tests {
         let mut dialog = IndicatorSettingsDialog::default();
         assert!(dialog.open_for_chart(&chart, id));
         let current = dialog.template.clone().expect("the study template");
-        dialog.templates.save("Mine", current).unwrap();
+        let prefix = format!("{}\u{1f}", dialog.title);
+        dialog
+            .templates
+            .save(&format!("{prefix}Mine"), current)
+            .unwrap();
         let mut foreign = dialog.template.clone().expect("the study template");
         foreign.name = "Other Study".into();
-        dialog.templates.save("Other", foreign).unwrap();
+        dialog
+            .templates
+            .save(&format!("{prefix}Other"), foreign)
+            .unwrap();
         dialog.template_menu.save_name = Some(String::new());
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
@@ -3053,6 +3063,64 @@ mod tests {
         assert!(
             harness.query_by_label("Other").is_none(),
             "another study's template is listed"
+        );
+    }
+
+    /// Two studies may both save a template called "Mine" without replacing each other.
+    #[test]
+    fn the_same_template_name_is_kept_apart_for_each_study() {
+        use crate::model::{Bar, BarData};
+        use crate::studies::EMA;
+        use crate::widget::Chart;
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let bars = (0..4)
+            .map(|i| {
+                Bar::new(
+                    chrono::DateTime::from_timestamp(i * 60, 0).unwrap(),
+                    10.0,
+                    12.0,
+                    9.0,
+                    11.0,
+                    1.0,
+                )
+            })
+            .collect();
+        let mut chart = Chart::new(BarData::from_bars(bars));
+        chart.set_timeframe(Timeframe::Min1);
+        let sma = chart.add_indicator(Box::new(SMA::new(7)));
+        let ema = chart.add_indicator(Box::new(EMA::new(9)));
+        let mut dialog = IndicatorSettingsDialog::default();
+        assert!(dialog.open_for_chart(&chart, sma));
+        dialog.template_menu.save_name = Some("Mine".into());
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_context_setup(egui_extras::install_image_loaders)
+            .with_size(egui::Vec2::new(1000.0, 800.0))
+            .build_ui_state(
+                |ui, dialog: &mut IndicatorSettingsDialog| {
+                    let _ = dialog.show(ui.ctx(), &Theme::dark());
+                },
+                dialog,
+            );
+        harness.run();
+        harness.get_by_label("Save").click();
+        harness.run();
+        assert!(harness.state_mut().open_for_chart(&chart, ema));
+        harness.state_mut().template_menu.save_name = Some("Mine".into());
+        harness.run();
+        harness.get_by_label("Save").click();
+        harness.run();
+        let entries = harness.state().templates.entries();
+        assert_eq!(
+            entries.len(),
+            2,
+            "the same name overwrote the other study's template"
+        );
+        let names: Vec<_> = entries.values().map(|t| t.name.as_str()).collect();
+        assert!(
+            names.contains(&"SMA") && names.contains(&"EMA"),
+            "{names:?}"
         );
     }
 }

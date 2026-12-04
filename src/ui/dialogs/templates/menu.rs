@@ -37,7 +37,7 @@ impl TemplateMenuLeading {
 pub struct TemplateMenuOutcome {
     /// Index of the leading row clicked.
     pub leading: Option<usize>,
-    /// A saved template was picked and the menu's name now holds it.
+    /// A saved template was picked; its stored key, which the menu's name shows without a prefix.
     pub load: Option<String>,
     /// A template was saved under this name.
     pub save: Option<String>,
@@ -51,12 +51,29 @@ pub struct TemplateMenu {
     /// The name being typed for a template to save, while the form is open.
     pub save_name: Option<String>,
     name: String,
+    /// Prefix of the stored keys, so studies that share a template name keep both documents.
+    key_prefix: String,
 }
 
 impl TemplateMenu {
     /// The template whose name the button shows, empty for none.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Keep this menu's templates under `prefix`, apart from another study's same-named ones.
+    pub fn set_key_prefix(&mut self, prefix: impl Into<String>) {
+        self.key_prefix = prefix.into();
+    }
+
+    /// The stored key of a name typed in the form.
+    fn key(&self, name: &str) -> String {
+        format!("{}{name}", self.key_prefix)
+    }
+
+    /// The name a stored key shows, without this menu's prefix.
+    fn display<'a>(&self, key: &'a str) -> &'a str {
+        key.strip_prefix(self.key_prefix.as_str()).unwrap_or(key)
     }
 
     /// Show `name` on the button, as after loading or saving a template.
@@ -234,8 +251,8 @@ impl TemplateMenu {
         let names: Vec<String> = templates
             .entries()
             .iter()
-            .filter(|(name, template)| visible(name, template))
-            .map(|(name, _)| name.clone())
+            .filter(|(key, template)| visible(key, template))
+            .map(|(key, _)| key.clone())
             .collect();
         if names.is_empty() {
             ui.label(
@@ -244,15 +261,17 @@ impl TemplateMenu {
                     .color(theme.ui.text_secondary),
             );
         } else {
-            for name in names {
-                let (load, delete) = Self::row(ui, theme, &name, true, templates.ready());
+            for key in names {
+                let label = self.display(&key);
+                let (load, delete) = Self::row(ui, theme, label, true, templates.ready());
                 if load {
-                    self.name = name.clone();
-                    outcome.load = Some(name);
+                    self.name = label.to_owned();
+                    // The key, so the caller finds the template even under a prefix.
+                    outcome.load = Some(key);
                     self.open = false;
                 } else if delete {
-                    match templates.delete(&name) {
-                        Ok(()) if self.name == name => self.name.clear(),
+                    match templates.delete(&key) {
+                        Ok(()) if self.name == label => self.name.clear(),
                         Ok(()) => {}
                         Err(error) => templates.error = Some(error),
                     }
@@ -360,8 +379,8 @@ impl TemplateMenu {
         let names: Vec<String> = templates
             .entries()
             .iter()
-            .filter(|(name, template)| visible(name, template))
-            .map(|(name, _)| name.clone())
+            .filter(|(key, template)| visible(key, template))
+            .map(|(key, _)| self.display(key).to_owned())
             .collect();
         let mut open = true;
         let mut save = false;
@@ -464,7 +483,7 @@ impl TemplateMenu {
         if save {
             let name = name.trim().to_owned();
             match current() {
-                Ok(template) => match templates.save(&name, template) {
+                Ok(template) => match templates.save(&self.key(&name), template) {
                     Ok(()) => return Some(name),
                     Err(error) => templates.error = Some(error),
                 },

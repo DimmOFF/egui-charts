@@ -454,8 +454,6 @@ impl<'a> ColorPicker<'a> {
         let popup_width = self.config.padding * 2.0
             + (self.config.swatch_size * cols as f32)
             + (self.config.swatch_spacing * (cols - 1) as f32);
-        // The custom colour window stays open beside the palette.
-        let mut stays_open = false;
         // Draw popup using an egui Area
         let nested_popup_open = egui::Popup::is_any_open(ui.ctx());
         let area = egui::Area::new(self.id.with("popup"))
@@ -485,7 +483,6 @@ impl<'a> ColorPicker<'a> {
                         if let Some(alpha) = self.draw_opacity(ui, current) {
                             current[3] = alpha;
                             self.state.custom_mode = true;
-                            stays_open = true;
                             color_changed = Some(current);
                         }
                     });
@@ -509,7 +506,6 @@ impl<'a> ColorPicker<'a> {
                             // field fills it, and nothing reads the screen's width.
                             ui.set_width(SV_WIDTH + self.config.swatch_spacing + HUE_WIDTH);
                             if let Some(picked) = self.draw_custom_colour(ui, current) {
-                                stays_open = true;
                                 color_changed = Some(picked);
                             }
                         });
@@ -529,7 +525,8 @@ impl<'a> ColorPicker<'a> {
             self.state.is_open = false;
         }
 
-        // A pick applies and closes both windows; the slider and the custom window keep them open.
+        // A pick applies the colour and leaves the palette open, so several swatches can be
+        // tried in a row; Escape or a click outside closes it.
         if let Some([r, g, b, a]) = color_changed {
             self.state.sel_color = Color32::from_rgba_unmultiplied(r, g, b, a);
             // The exact hue of a translucent colour, which its premultiplied form rounds.
@@ -542,9 +539,6 @@ impl<'a> ColorPicker<'a> {
                     },
                 );
             });
-            if !stays_open {
-                self.state.is_open = false;
-            }
         }
 
         color_changed
@@ -1040,7 +1034,7 @@ pub(crate) mod tests {
     }
 
     /// Opens the custom colour window, types `hex` into its field, adds it to the palette and
-    /// picks it from there, which applies the colour and closes the palette.
+    /// picks it from there, which applies the colour and leaves the palette open.
     pub(crate) fn add_custom_colour(
         frame: &mut impl FnMut(Vec<Event>) -> Vec<Shape>,
         hex: &str,
@@ -1249,9 +1243,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// "Add" saves the colour and leaves the palette open with it, until a pick applies a colour.
+    /// "Add" saves the colour and leaves the palette open with it, and a pick applies the colour
+    /// without closing the palette.
     #[test]
-    fn add_keeps_the_palette_open_until_a_colour_is_picked() {
+    fn add_keeps_the_palette_open_and_a_pick_applies_the_colour() {
         let ctx = Context::default();
         // A popup that fades in tints what it paints.
         ctx.global_style_mut(|style| style.animation_time = 0.0);
@@ -1309,7 +1304,7 @@ pub(crate) mod tests {
             })
             .expect("the palette shows the added colour");
         let (_, state) = frame(click(swatch));
-        assert!(!state.is_open && state.sel_color == added);
+        assert!(state.is_open && state.sel_color == added);
     }
 
     /// A colour added in the custom window joins the palette every picker of the session shows.

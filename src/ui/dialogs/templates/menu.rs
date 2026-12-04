@@ -101,7 +101,7 @@ impl TemplateMenu {
         if self.open {
             outcome = self.draw_menu(ui, theme, templates, leading, &visible, &button);
         }
-        if let Some(name) = self.draw_save_dialog(ui.ctx(), theme, templates, current) {
+        if let Some(name) = self.draw_save_dialog(ui.ctx(), theme, templates, &visible, current) {
             self.name = name.clone();
             outcome.save = Some(name);
         }
@@ -342,19 +342,27 @@ impl TemplateMenu {
 
     /// TradingView's "Save template as": type a new name, or pick one already saved to replace it.
     /// Returns the name saved, or `None` while the form stays open.
-    fn draw_save_dialog<T, C>(
+    fn draw_save_dialog<T, C, F>(
         &mut self,
         ctx: &Context,
         theme: &Theme,
         templates: &mut TemplateStore<T>,
+        visible: &F,
         current: C,
     ) -> Option<String>
     where
         T: Clone + Serialize + DeserializeOwned,
+        F: Fn(&str, &T) -> bool,
         C: FnOnce() -> Result<T, String>,
     {
         let mut name = self.save_name.take()?;
-        let names: Vec<String> = templates.entries().keys().cloned().collect();
+        // The same filter as the menu: a study offers only its own templates, not every kind's.
+        let names: Vec<String> = templates
+            .entries()
+            .iter()
+            .filter(|(name, template)| visible(name, template))
+            .map(|(name, _)| name.clone())
+            .collect();
         let mut open = true;
         let mut save = false;
         let mut cancel = false;

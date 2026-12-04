@@ -3001,4 +3001,58 @@ mod tests {
             colour
         );
     }
+
+    /// "Save template as" lists only the current study's templates, not every study's.
+    #[test]
+    fn save_template_as_lists_only_this_studys_templates() {
+        use crate::model::{Bar, BarData};
+        use crate::widget::Chart;
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let bars = (0..4)
+            .map(|i| {
+                Bar::new(
+                    chrono::DateTime::from_timestamp(i * 60, 0).unwrap(),
+                    10.0,
+                    12.0,
+                    9.0,
+                    11.0,
+                    1.0,
+                )
+            })
+            .collect();
+        let mut chart = Chart::new(BarData::from_bars(bars));
+        chart.set_timeframe(Timeframe::Min1);
+        let id = chart.add_indicator(Box::new(SMA::new(7)));
+        let mut dialog = IndicatorSettingsDialog::default();
+        assert!(dialog.open_for_chart(&chart, id));
+        let current = dialog.template.clone().expect("the study template");
+        dialog.templates.save("Mine", current).unwrap();
+        let mut foreign = dialog.template.clone().expect("the study template");
+        foreign.name = "Other Study".into();
+        dialog.templates.save("Other", foreign).unwrap();
+        dialog.template_menu.save_name = Some(String::new());
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_context_setup(egui_extras::install_image_loaders)
+            .with_size(egui::Vec2::new(1000.0, 800.0))
+            .build_ui_state(
+                |ui, dialog: &mut IndicatorSettingsDialog| {
+                    let _ = dialog.show(ui.ctx(), &Theme::dark());
+                },
+                dialog,
+            );
+        harness.run();
+        harness.get_by_label("Saved templates").click();
+        harness.run();
+        harness.run();
+        assert!(
+            harness.query_by_label("Mine").is_some(),
+            "the study's own template is missing"
+        );
+        assert!(
+            harness.query_by_label("Other").is_none(),
+            "another study's template is listed"
+        );
+    }
 }

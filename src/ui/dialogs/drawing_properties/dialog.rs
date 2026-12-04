@@ -1,6 +1,7 @@
 //! Drawing properties dialog - modal popup for editing drawing properties.
 
 use crate::localization as l10n;
+use crate::theme::ThemeExt;
 use egui::{Context, Event, Key, Modifiers, Ui, Vec2};
 
 use super::actions::{DrawingId, DrawingPropertiesAction, DrawingProps};
@@ -10,10 +11,8 @@ use super::tabs::{
 };
 use crate::drawings::{Drawing, DrawingTemplate};
 use crate::services::StoreKind;
-use crate::ui::dialogs::templates::TemplateStore;
-use crate::ui::drawing_toolbar::{DrawingToolbarAction, utilities::TemplatesButton};
+use crate::ui::dialogs::templates::{TemplateMenu, TemplateMenuLeading, TemplateStore};
 use crate::ui_kit::ColorPickerState;
-use crate::ui_kit::buttons::Button;
 use crate::ui_kit::dialog::{DialogFooter, DialogFrame, dialog_header};
 use crate::ui_kit::tab_bar::TabBar;
 
@@ -37,8 +36,7 @@ pub struct DrawingPropertiesDialog {
     /// Named templates, kept in memory unless the host attaches its storage service.
     pub templates: TemplateStore<DrawingTemplate>,
     preview: Option<(String, DrawingId, Vec<PreviewDrawing>)>,
-    template_name: String,
-    saving_template: bool,
+    template_menu: TemplateMenu,
     default_template: Option<DrawingTemplate>,
     /// Validation error from the most recent edit.
     pub error: Option<String>,
@@ -64,8 +62,7 @@ impl DrawingPropertiesDialog {
             error: None,
             templates: TemplateStore::new(StoreKind::DrawingTemplates),
             preview: None,
-            template_name: String::new(),
-            saving_template: false,
+            template_menu: TemplateMenu::default(),
             default_template: None,
         }
     }
@@ -77,8 +74,8 @@ impl DrawingPropertiesDialog {
         self.drawing_name = name;
         self.coordinates = props.coordinates.clone();
         self.error = None;
-        self.template_name.clear();
-        self.saving_template = false;
+        self.template_menu.close();
+        self.template_menu.set_name("");
         self.default_template = props.tool_settings.as_ref().map(|template| {
             DrawingTemplate::from_drawing(&Drawing::new(0, template.settings.tool_type))
         });
@@ -285,6 +282,7 @@ impl DrawingPropertiesDialog {
     pub fn close(&mut self) {
         self.is_open = false;
         self.drawing_id = None;
+        self.template_menu.close();
     }
 
     /// Sync dialog open/close state from an external flag.
@@ -317,23 +315,7 @@ impl DrawingPropertiesDialog {
     }
 
     fn current_template(&self) -> Option<DrawingTemplate> {
-        let mut template = self.props.tool_settings.as_deref()?.clone();
-        let d = &mut template.settings;
-        d.color = self.props.color_rgba();
-        d.stroke_width = self.props.line_width;
-        d.line_style = self.props.line_style;
-        d.fill_color = self.props.fill_enabled.then(|| {
-            self.props
-                .fill_color
-                .unwrap_or(self.props.color.gamma_multiply(0.2))
-                .to_srgba_unmultiplied()
-        });
-        d.extend_left = self.props.extend_left;
-        d.extend_right = self.props.extend_right;
-        d.text = (!self.props.label.is_empty()).then(|| self.props.label.clone());
-        d.font_size = self.props.font_size;
-        d.timeframe_visibility = self.props.timeframe_visibility.clone();
-        Some(template)
+        template_from_props(&self.props)
     }
 
     fn load_template(&mut self, template: DrawingTemplate) {
@@ -358,90 +340,44 @@ impl DrawingPropertiesDialog {
     }
 
     fn template_menu(&mut self, ui: &mut Ui) {
-        let mut load = None;
-        let menu = Button::new("Template").ghost().show(ui);
-        egui::Popup::menu(&menu).show(|ui| {
-            if ui
-                .button(l10n::text(ui.ctx(), "Save as template…"))
-                .clicked()
-            {
-                self.saving_template = true;
-                ui.close();
-            }
-            if ui
-                .button(l10n::text(ui.ctx(), "Save as default for this tool"))
-                .clicked()
-            {
-                self.props.save_as_default = true;
-                ui.close();
-            }
-            if ui
-                .button(l10n::text(ui.ctx(), "Reset to defaults"))
-                .clicked()
-            {
-                load = self.default_template.clone();
-                ui.close();
-            }
-            ui.separator();
-            let mut delete = None;
-            if let Some(current) = &self.props.tool_settings {
-                for (name, template) in self.templates.entries() {
-                    if template.settings.tool_type != current.settings.tool_type
-                        || template.settings.custom_tool != current.settings.custom_tool
-                    {
-                        continue;
-                    }
-                    if ui.button(name).clicked() {
-                        load = Some(template.clone());
-                        ui.close();
-                    }
-                    if ui
-                        .button(l10n::format_text(
-                            ui.ctx(),
-                            "Delete {name}",
-                            &[("name", name.clone())],
-                        ))
-                        .clicked()
-                    {
-                        delete = Some(name.clone());
-                    }
+        let theme = ui.active_theme();
+        let leading = [
+            TemplateMenuLeading::new(l10n::text(ui.ctx(), "Save as default for this tool")),
+            TemplateMenuLeading::new(l10n::text(ui.ctx(), "Reset to defaults")),
+        ];
+        let props = &self.props;
+        let visible = |_: &str, template: &DrawingTemplate| {
+            props.tool_settings.as_ref().is_some_and(|current| {
+                current.settings.tool_type == template.settings.tool_type
+                    && current.settings.custom_tool == template.settings.custom_tool
+            })
+        };
+        let current = || {
+            props.validate().map_err(str::to_owned)?;
+            template_from_props(props).ok_or_else(|| "No drawing settings".to_owned())
+        };
+        let outcome = self.template_menu.show(
+            ui,
+            &theme,
+            &mut self.templates,
+            &leading,
+            visible,
+            current,
+        );
+        match outcome.leading {
+            Some(0) => self.props.save_as_default = true,
+            Some(1) => {
+                self.template_menu.set_name("");
+                if let Some(template) = self.default_template.clone() {
+                    self.load_template(template);
                 }
             }
-            if let Some(name) = delete
-                && let Err(error) = self.templates.delete(&name)
-            {
-                self.templates.error = Some(error);
-            }
-        });
-        if let Some(template) = load {
-            self.load_template(template);
+            _ => {}
         }
-        if self.saving_template
-            && let Some(action) =
-                TemplatesButton::show_name_dialog(ui, ui.min_rect(), &mut self.template_name)
+        if let Some(name) = outcome.load
+            && let Some(template) = self.templates.entries().get(&name).cloned()
         {
-            match action {
-                DrawingToolbarAction::SaveTemplate { name } => {
-                    if let Some(template) = self.current_template() {
-                        let saved = self
-                            .props
-                            .validate()
-                            .map_err(str::to_owned)
-                            .and_then(|()| self.templates.save(&name, template));
-                        match saved {
-                            Ok(()) => {
-                                self.saving_template = false;
-                                self.template_name.clear();
-                            }
-                            Err(error) => self.templates.error = Some(error),
-                        }
-                    }
-                }
-                _ => self.saving_template = false,
-            }
-        }
-        if let Some(error) = &self.templates.error {
-            ui.colored_label(ui.visuals().error_fg_color, l10n::text(ui.ctx(), error));
+            self.load_template(template);
         }
     }
 
@@ -557,7 +493,7 @@ impl DrawingPropertiesDialog {
             }
         } else if !popup_open && !state.had_focus {
             cancel |= consume(Key::Escape);
-            apply |= !cancel && !self.saving_template && consume(Key::Enter);
+            apply |= !cancel && !self.template_menu.save_dialog_open() && consume(Key::Enter);
         }
         state.had_focus = ctx.memory(|m| m.focused()).is_some();
 
@@ -596,6 +532,27 @@ struct UiState {
     level_pickers: Vec<Vec<ColorPickerState>>,
     /// Whether a widget had keyboard focus at the end of the previous frame.
     had_focus: bool,
+}
+
+/// The template of the props as edited, ready to save.
+fn template_from_props(props: &DrawingProps) -> Option<DrawingTemplate> {
+    let mut template = props.tool_settings.as_deref()?.clone();
+    let d = &mut template.settings;
+    d.color = props.color_rgba();
+    d.stroke_width = props.line_width;
+    d.line_style = props.line_style;
+    d.fill_color = props.fill_enabled.then(|| {
+        props
+            .fill_color
+            .unwrap_or(props.color.gamma_multiply(0.2))
+            .to_srgba_unmultiplied()
+    });
+    d.extend_left = props.extend_left;
+    d.extend_right = props.extend_right;
+    d.text = (!props.label.is_empty()).then(|| props.label.clone());
+    d.font_size = props.font_size;
+    d.timeframe_visibility = props.timeframe_visibility.clone();
+    Some(template)
 }
 
 /// Only previewed drawings are restored; incoming host drawings and metadata stay intact.
@@ -663,6 +620,41 @@ mod tests {
                 }],
             );
         }
+    }
+
+    /// Clicks the topmost text `label`, for a template row drawn above the button of the same name.
+    fn click_last(
+        dialog: &mut DrawingPropertiesDialog,
+        chart: &mut Chart,
+        ctx: &Context,
+        label: &str,
+    ) {
+        let texts = frame(dialog, chart, ctx, vec![]);
+        let pos = texts
+            .iter()
+            .filter(|(text, _)| text == label)
+            .min_by(|a, b| a.1.y.total_cmp(&b.1.y))
+            .unwrap_or_else(|| panic!("Missing {label}: {texts:?}"))
+            .1;
+        frame(dialog, chart, ctx, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                dialog,
+                chart,
+                ctx,
+                vec![Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+    }
+
+    fn open_menu(dialog: &mut DrawingPropertiesDialog, chart: &mut Chart, ctx: &Context) {
+        dialog.template_menu.open = true;
+        frame(dialog, chart, ctx, vec![]);
     }
 
     /// Unsupported settings never appear, including when reusing the dialog after a text tool.
@@ -1073,7 +1065,7 @@ mod tests {
         frame(&mut dialog, &mut chart, &ctx, vec![]);
         dialog.props.line_width = 7.0;
         click(&mut dialog, &mut chart, &ctx, "Template");
-        click(&mut dialog, &mut chart, &ctx, "Save as template…");
+        click(&mut dialog, &mut chart, &ctx, "Save as...");
         frame(
             &mut dialog,
             &mut chart,
@@ -1081,20 +1073,20 @@ mod tests {
             vec![Event::Text("Thick line".into())],
         );
         click(&mut dialog, &mut chart, &ctx, "Save");
-        click(&mut dialog, &mut chart, &ctx, "Template");
+        open_menu(&mut dialog, &mut chart, &ctx);
         click(&mut dialog, &mut chart, &ctx, "Reset to defaults");
-        click(&mut dialog, &mut chart, &ctx, "Template");
-        click(&mut dialog, &mut chart, &ctx, "Thick line");
+        open_menu(&mut dialog, &mut chart, &ctx);
+        click_last(&mut dialog, &mut chart, &ctx, "Thick line");
         assert_eq!(chart.drawings().drawings[0].stroke_width, 7.0);
         assert_eq!(
             chart.drawings().drawings[0].arrow_end_style,
             crate::drawings::ArrowStyle::Circle
         );
-        click(&mut dialog, &mut chart, &ctx, "Template");
+        open_menu(&mut dialog, &mut chart, &ctx);
         click(&mut dialog, &mut chart, &ctx, "Reset to defaults");
         assert_eq!(chart.drawings().drawings[0].stroke_width, 2.0);
         dialog.props.line_width = 4.0;
-        click(&mut dialog, &mut chart, &ctx, "Template");
+        open_menu(&mut dialog, &mut chart, &ctx);
         click(
             &mut dialog,
             &mut chart,
@@ -1127,7 +1119,7 @@ mod tests {
         chart.drawings_mut().drawings[0].tool_type = Tool::TrendLine;
         dialog.open_for_chart(&chart, DrawingId(7));
         click(&mut dialog, &mut chart, &ctx, "Template");
-        click(&mut dialog, &mut chart, &ctx, "Delete Thick line");
+        assert!(dialog.templates.delete("Thick line").is_ok());
         assert!(dialog.templates.entries().is_empty());
     }
 }

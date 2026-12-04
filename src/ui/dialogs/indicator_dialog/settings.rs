@@ -9,7 +9,7 @@ use crate::studies::{
     StudyTemplate,
 };
 use crate::theme::{Theme, ThemeExt};
-use crate::ui::dialogs::templates::TemplateStore;
+use crate::ui::dialogs::templates::{TemplateMenu, TemplateMenuLeading, TemplateStore};
 use crate::ui_kit::{checkbox::checkbox, dialog::DialogFooter, modal::Modal};
 use crate::widget::SeriesId;
 
@@ -59,8 +59,8 @@ pub struct IndicatorSettingsDialog {
     template: Option<StudyTemplate>,
     /// Named templates of this study, kept in memory unless the host attaches its storage.
     templates: TemplateStore<StudyTemplate>,
-    /// The name being typed for a template to save, while the form is open.
-    save_name: Option<String>,
+    /// The footer's template button, menu and save form.
+    template_menu: TemplateMenu,
 }
 
 impl Default for IndicatorSettingsDialog {
@@ -83,7 +83,7 @@ impl Default for IndicatorSettingsDialog {
             previewed: None,
             template: None,
             templates: TemplateStore::new(StoreKind::IndicatorTemplates),
-            save_name: None,
+            template_menu: TemplateMenu::default(),
         }
     }
 }
@@ -201,7 +201,8 @@ impl IndicatorSettingsDialog {
         self.style_colors_editable = study.style_colors_editable();
         self.current_interval = interval;
         self.template = Some(StudyTemplate::from_study(study));
-        self.save_name = None;
+        self.template_menu.close();
+        self.template_menu.set_name("");
         self.tab = Tab::Inputs;
         self.sources.clear();
     }
@@ -979,127 +980,58 @@ impl IndicatorSettingsDialog {
                         .levels
                         .iter()
                         .all(|level| level.value.is_none_or(f64::is_finite));
-                let mut reset_inputs = false;
-                let mut save_name = self.save_name.take();
-                let mut load_template = None;
-                let mut delete_template = None;
-                let mut save_template = false;
                 (apply, cancel) = DialogFooter::new("Ok")
                     .accent_primary()
                     .filled_secondary()
                     .primary_enabled(valid)
                     .secondary("Cancel")
                     .show_with_left(ui, |ui| {
-                        if let Some(name) = &mut save_name {
-                            ui.add(
-                                egui::TextEdit::singleline(name)
-                                    .hint_text(l10n::text(ui.ctx(), "Template name"))
-                                    .desired_width(140.0),
-                            );
-                            save_template = ui
-                                .add_enabled(
-                                    !name.trim().is_empty(),
-                                    egui::Button::new(l10n::text(ui.ctx(), "Save")),
-                                )
-                                .clicked();
-                            if ui.button(l10n::text(ui.ctx(), "Cancel")).clicked()
-                                || ui.input(|input| input.key_pressed(egui::Key::Escape))
-                            {
-                                save_name = None;
+                        let leading =
+                            [TemplateMenuLeading::new(l10n::text(ui.ctx(), "Reset inputs"))];
+                        // TradingView saves a template per study, so list only this study's,
+                        // as the drawing tools do per tool.
+                        let title = self.title.clone();
+                        let inputs = &self.inputs;
+                        let opened = &self.template;
+                        let current = || {
+                            let mut template = opened
+                                .clone()
+                                .ok_or_else(|| "No study template".to_owned())?;
+                            template.inputs = inputs
+                                .iter()
+                                .map(|input| (input.id.clone(), input.value.clone()))
+                                .collect();
+                            template.settings = edit.settings.clone();
+                            Ok(template)
+                        };
+                        let outcome = self.template_menu.show(
+                            ui,
+                            &theme,
+                            &mut self.templates,
+                            &leading,
+                            |_, template| template.name == title,
+                            current,
+                        );
+                        if outcome.leading == Some(0) {
+                            for input in &mut self.inputs {
+                                input.value = input.default.clone();
                             }
-                        } else {
-                            if self.tab == Tab::Inputs && !self.inputs.is_empty() {
-                                // TradingView offers the defaults behind a flat accent link.
-                                let link = ui.add(
-                                    egui::Button::new(egui::RichText::new(l10n::text(
-                                        ui.ctx(),
-                                        "Defaults",
-                                    ))
-                                    .color(theme.ui.accent))
-                                    .frame(false),
-                                );
-                                egui::Popup::menu(&link).show(|ui| {
-                                    if ui
-                                        .button(l10n::text(ui.ctx(), "Reset inputs"))
-                                        .clicked()
-                                    {
-                                        reset_inputs = true;
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    // TradingView saves a template per study, so list only this
-                                    // study's, as the drawing tools do per tool.
-                                    for (name, template) in self.templates.entries() {
-                                        if template.name != self.title {
-                                            continue;
-                                        }
-                                        if ui.button(name).clicked() {
-                                            load_template = Some(template.clone());
-                                            ui.close();
-                                        }
-                                        if ui
-                                            .button(l10n::format_text(
-                                                ui.ctx(),
-                                                "Delete {name}",
-                                                &[("name", name.clone())],
-                                            ))
-                                            .clicked()
-                                        {
-                                            delete_template = Some(name.clone());
-                                        }
-                                    }
-                                });
+                        }
+                        if let Some(name) = outcome.load
+                            && let Some(template) =
+                                self.templates.entries().get(&name).cloned()
+                        {
+                            for input in &mut self.inputs {
+                                if let Some((_, value)) =
+                                    template.inputs.iter().find(|(id, _)| *id == input.id)
+                                    && input.accepts(value)
+                                {
+                                    input.value = value.clone();
+                                }
                             }
-                            let save = ui.add(
-                                egui::Button::new(egui::RichText::new(l10n::text(
-                                    ui.ctx(),
-                                    "Save template",
-                                ))
-                                .color(theme.ui.text_muted))
-                                .frame(false),
-                            );
-                            if save.clicked() {
-                                save_name = Some(String::new());
-                            }
+                            edit.settings = template.settings.clone();
                         }
                     });
-                self.save_name = save_name;
-                if reset_inputs {
-                    for input in &mut self.inputs {
-                        input.value = input.default.clone();
-                    }
-                }
-                if let Some(name) = delete_template
-                    && let Err(error) = self.templates.delete(&name)
-                {
-                    self.templates.error = Some(error);
-                }
-                if let Some(template) = load_template {
-                    for input in &mut self.inputs {
-                        if let Some((_, value)) =
-                            template.inputs.iter().find(|(id, _)| *id == input.id)
-                            && input.accepts(value)
-                        {
-                            input.value = value.clone();
-                        }
-                    }
-                    edit.settings = template.settings.clone();
-                }
-                if save_template
-                    && let Some(mut template) = self.template.clone()
-                {
-                    template.inputs = self
-                        .inputs
-                        .iter()
-                        .map(|input| (input.id.clone(), input.value.clone()))
-                        .collect();
-                    template.settings = edit.settings.clone();
-                    let name = self.save_name.as_deref().unwrap_or_default().trim().to_owned();
-                    match self.templates.save(&name, template) {
-                        Ok(()) => self.save_name = None,
-                        Err(error) => self.templates.error = Some(error),
-                    }
-                }
             });
         if !open || cancel {
             self.edit = None;
@@ -3025,7 +2957,7 @@ mod tests {
             .unwrap();
         dialog.inputs[period].value = InputValue::Length(5);
         dialog.edit.as_mut().unwrap().settings.plots[0].color = colour;
-        dialog.save_name = Some("Mine".into());
+        dialog.template_menu.save_name = Some("Mine".into());
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
             .with_context_setup(egui_extras::install_image_loaders)
@@ -3056,9 +2988,12 @@ mod tests {
         );
         assert_eq!(saved.settings.plots[0].color, colour);
         harness.state_mut().inputs[period].value = InputValue::Length(9);
-        harness.get_by_label("Defaults").click();
-        harness.run();
+        // The button shows the saved template's name; its row sits in the menu above.
         harness.get_by_label("Mine").click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::Role::MenuItem, "Mine")
+            .click();
         harness.run();
         assert_eq!(harness.state().inputs[period].value, InputValue::Length(5));
         assert_eq!(

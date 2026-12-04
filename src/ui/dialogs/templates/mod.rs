@@ -1,9 +1,11 @@
 //! Named templates stored by the host, without accounts or a storage backend in the library.
 
 mod dialog;
+mod menu;
 mod store;
 
 pub use dialog::TemplateDialog;
+pub use menu::{TemplateMenu, TemplateMenuLeading, TemplateMenuOutcome};
 pub use store::TemplateStore;
 
 pub use crate::drawings::DrawingTemplate;

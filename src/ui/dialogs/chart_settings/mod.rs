@@ -8,21 +8,19 @@ use crate::theme::ThemeExt;
 use crate::widget::settings::ChartSettingsState;
 mod tabs;
 
-use crate::icons::icons as embedded_icons;
 use crate::services::StoreKind;
 use crate::theme::Theme;
 use crate::tokens::DESIGN_TOKENS;
 use crate::ui::Control;
-use crate::ui::dialogs::templates::TemplateStore;
+use crate::ui::dialogs::templates::{TemplateMenu, TemplateMenuLeading, TemplateStore};
 use crate::ui::top_toolbar::components::settings_menu::{
     actions::SettingsAction, config::SettingsDialogConfig, types::SettingsTab,
 };
 use crate::ui_kit::ColorPickerState;
-use crate::ui_kit::buttons::{Button, ButtonSize, IconButton};
 use crate::ui_kit::dialog::DialogFooter;
 use crate::ui_kit::modal::Modal;
 use crate::ui_kit::sidebar_layout::{SidebarLayout, SidebarTab};
-use egui::{Color32, Context, Rect, Response, RichText, Ui, Vec2};
+use egui::{Color32, Context, RichText, Ui, Vec2};
 use std::collections::HashSet;
 
 // ============================================================================
@@ -45,13 +43,10 @@ pub struct SettingsDialog {
     pub is_open: bool,
     active_tab: SettingsTab,
     settings: ChartSettingsState,
-    /// Current template name (empty if using default/unsaved settings)
-    template_name: String,
-    /// Whether the template dropdown menu is open
-    template_menu_open: bool,
+    /// The footer's template button, menu and save form.
+    template_menu: TemplateMenu,
     /// Host-readable chart templates and their optional storage connection.
     pub templates: TemplateStore<ChartSettingsState>,
-    save_name: Option<String>,
     timezones: Vec<crate::model::TimezoneId>,
     /// Dialog styling configuration (width, height overrides)
     config: SettingsDialogConfig,
@@ -157,10 +152,8 @@ impl SettingsDialog {
             margin_bottom_str: format!("{}", settings.margins.bottom_percent),
             margin_right_str: format!("{}", settings.margins.right_bars),
             settings,
-            template_name: String::new(),
-            template_menu_open: false,
+            template_menu: TemplateMenu::default(),
             templates: TemplateStore::new(StoreKind::ChartTemplates),
-            save_name: None,
             timezones: crate::ui::timeframe_toolbar::default_time_zones(),
             config: SettingsDialogConfig::default(),
             hidden: HashSet::new(),
@@ -193,7 +186,7 @@ impl SettingsDialog {
     pub fn set_control_visible(&mut self, control: Control, visible: bool) {
         crate::ui::app_state::set_control_visible(&mut self.hidden, control, visible);
         if control == Control::Templates && !visible {
-            self.template_menu_open = false;
+            self.template_menu.close();
         }
     }
 
@@ -240,8 +233,7 @@ impl SettingsDialog {
     /// Open the dialog with the supplied state.
     pub fn open(&mut self, settings: ChartSettingsState) {
         self.is_open = true;
-        self.template_menu_open = false;
-        self.save_name = None;
+        self.template_menu.close();
         self.sound_preview = None;
         self.opened_font_family = settings.scales_appearance.font_family.clone();
         self.settings = settings;
@@ -296,7 +288,7 @@ impl SettingsDialog {
     /// Close the dialog.
     pub fn close(&mut self) {
         self.is_open = false;
-        self.save_name = None;
+        self.template_menu.close();
     }
 
     /// Read the display settings being edited.
@@ -310,7 +302,7 @@ impl SettingsDialog {
         let mut action = SettingsAction::None;
 
         if !self.is_open {
-            self.save_name = None;
+            self.template_menu.close();
             return action;
         }
 
@@ -378,8 +370,6 @@ impl SettingsDialog {
             self.is_open = false;
             action = SettingsAction::Cancel;
         }
-
-        action = self.draw_save_template_dialog(ctx, theme, action);
 
         if let SettingsAction::Apply(settings) = &mut action {
             let basic = &mut settings.chart_basic_styles;
@@ -507,12 +497,23 @@ impl SettingsDialog {
                 } else if self.hidden.contains(&Control::Templates) {
                     self.draw_reset_button(ui, theme);
                 } else {
-                    let button = self.draw_template_button(ui, theme);
-                    if button.clicked() {
-                        self.template_menu_open = !self.template_menu_open;
+                    let leading = [TemplateMenuLeading::new(l10n::text(ui.ctx(), "Apply defaults"))];
+                    let outcome = self.template_menu.show(
+                        ui,
+                        theme,
+                        &mut self.templates,
+                        &leading,
+                        |_, _| true,
+                        || Ok(self.settings.clone()),
+                    );
+                    if outcome.leading == Some(0) {
+                        self.reset_to_defaults(theme);
                     }
-                    if self.template_menu_open {
-                        action = self.draw_template_menu(ui, theme, &button, action.clone());
+                    if let Some(name) = outcome.load {
+                        action = self.load_template(&name);
+                    }
+                    if let Some(name) = outcome.save {
+                        action = SettingsAction::SaveTemplate(name);
                     }
                 }
                 if error.is_none()
@@ -551,485 +552,80 @@ impl SettingsDialog {
         action
     }
 
-    fn draw_template_button(&self, ui: &mut Ui, theme: &Theme) -> Response {
-        let template_label = if self.template_name.is_empty() {
-            "Template".to_string()
+    /// Load the template `name` into the dialog, keeping the choices a template leaves unset.
+    fn load_template(&mut self, name: &str) -> SettingsAction {
+        let Some(template) = self.templates.entries().get(name) else {
+            return SettingsAction::None;
+        };
+        let kind = self.settings.chart_type;
+        let params = template
+            .chart_type_params
+            .clone()
+            .or_else(|| self.settings.chart_type_params.clone());
+        let source = template.price_source.or(self.settings.price_source);
+        // Choices a template saved before they existed lacks stay as the dialog shows
+        // them. Its font family stays unset: that keeps the chart's, and tells
+        // `apply_to_chart` that the template holds the whole bars of a right margin.
+        let scales = &self.settings.scales_and_lines;
+        let line_source = template
+            .scales_and_lines
+            .price_line_source
+            .or(scales.price_line_source);
+        let separator = template
+            .scales_and_lines
+            .thousands_sep
+            .or(scales.thousands_sep);
+        let session_breaks = template
+            .show_session_breaks
+            .or(self.settings.show_session_breaks);
+        // The whole bars of the margin shown, or its pixels, are an unedited margin, which
+        // stays as shown.
+        let shown = &self.settings.margins;
+        let right_bars = if (template.scales_appearance.font_family.is_none()
+            && template.margins.right_bars == shown.right_bars.trunc())
+            || (template.margins.right_pixels.is_some()
+                && template.margins.right_pixels == shown.right_pixels)
+        {
+            shown.right_bars
         } else {
-            self.template_name.clone()
+            template.margins.right_bars
         };
-        ui.add_sized(
-            Vec2::new(
-                DESIGN_TOKENS.sizing.settings_dialog.template_button_width,
-                DESIGN_TOKENS.sizing.settings_dialog.button_height,
-            ),
-            egui::Button::new((
-                RichText::new(l10n::text(ui.ctx(), &template_label))
-                    .size(theme.text.title)
-                    .color(theme.ui.text),
-                embedded_icons::CHEVRON_DOWN.as_image_tinted(Vec2::splat(12.0), theme.ui.text),
-            ))
-            .truncate()
-            .fill(theme.ui.panel_bg)
-            .stroke(egui::Stroke::new(
-                DESIGN_TOKENS.stroke.hairline,
-                theme.ui.border_control,
-            ))
-            .corner_radius(theme.radius.md as u8)
-            .min_size(Vec2::new(
-                DESIGN_TOKENS.sizing.settings_dialog.template_button_width,
-                DESIGN_TOKENS.sizing.settings_dialog.button_height,
-            )),
-        )
-        .on_hover_text(l10n::text(ui.ctx(), template_label))
-    }
-
-    fn draw_template_menu(
-        &mut self,
-        ui: &mut Ui,
-        theme: &Theme,
-        template_btn: &Response,
-        action: SettingsAction,
-    ) -> SettingsAction {
-        let menu_id = ui.scope_id().with("template_menu");
-        let menu_rect = Rect::from_min_size(
-            template_btn.rect.left_bottom() + Vec2::new(0.0, theme.spacing.xs),
-            Vec2::new(
-                DESIGN_TOKENS.sizing.settings_dialog.template_menu_width,
-                DESIGN_TOKENS
-                    .sizing
-                    .settings_dialog
-                    .template_menu_max_height,
-            ),
-        );
-
-        let result = egui::Area::new(menu_id)
-            .fixed_pos(menu_rect.min)
-            .order(egui::Order::Foreground)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style())
-                    .fill(theme.ui.panel_bg)
-                    .corner_radius(theme.radius.md as u8)
-                    .stroke(egui::Stroke::new(
-                        DESIGN_TOKENS.stroke.hairline,
-                        theme.ui.border_control,
-                    ))
-                    .show(ui, |ui| {
-                        ui.set_width(DESIGN_TOKENS.sizing.settings_dialog.template_menu_width);
-                        egui::ScrollArea::vertical()
-                            .max_height(
-                                DESIGN_TOKENS
-                                    .sizing
-                                    .settings_dialog
-                                    .template_menu_max_height,
-                            )
-                            .show(ui, |ui| self.draw_template_menu_items(ui, theme, action))
-                            .inner
-                    })
-                    .inner
-            });
-
-        self.handle_template_menu_close(ui, template_btn, result.response.rect);
-        result.inner
-    }
-
-    fn draw_template_menu_items(
-        &mut self,
-        ui: &mut Ui,
-        theme: &Theme,
-        mut action: SettingsAction,
-    ) -> SettingsAction {
-        // TradingView's order and look: the defaults, saving, a rule, then the templates.
-        if Self::template_menu_row(
-            ui,
-            theme,
-            &l10n::text(ui.ctx(), "Apply defaults"),
-            false,
-            true,
-        )
-        .0
+        self.settings = template.clone();
+        self.settings.chart_type = kind;
+        self.settings.chart_type_params = params;
+        self.settings.price_source = source;
+        self.settings.scales_and_lines.price_line_source = line_source;
+        self.settings.scales_and_lines.thousands_sep = separator;
+        self.settings.show_session_breaks = session_breaks;
+        self.settings.margins.right_bars = right_bars;
+        // A template saved before volume candles had a style shows what they drew, which
+        // Ok then applies with any edits made before it.
+        if kind == crate::model::ChartType::VolumeCandles
+            && let Some(params) = &mut self.settings.chart_type_params
+            && (template.chart_type_params.is_none()
+                || params.styles.volume_candles.is_saved_without_style())
         {
-            self.reset_to_defaults(theme);
-        }
-        action = self.draw_save_as_button(ui, theme, action);
-        ui.separator();
-        self.draw_template_list(ui, theme, action)
-    }
-
-    /// One row of the template menu, flat as TradingView draws them: no frame, a fill only under
-    /// the pointer. A template row carries its delete at the right edge. Returns whether the row
-    /// or only its delete was clicked.
-    fn template_menu_row(
-        ui: &mut Ui,
-        theme: &Theme,
-        label: &str,
-        delete: bool,
-        enabled: bool,
-    ) -> (bool, bool) {
-        let padding = DESIGN_TOKENS.sizing.context_menu.item_padding_h;
-        let height = DESIGN_TOKENS.sizing.context_menu.item_height;
-        // Menu rows sit flush, without the spacing between widgets.
-        let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
-        let (rect, response) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), height),
-            if enabled {
-                egui::Sense::click()
-            } else {
-                egui::Sense::hover()
-            },
-        );
-        ui.spacing_mut().item_spacing.y = spacing;
-        if enabled && response.hovered() {
-            ui.painter()
-                .rect_filled(rect, theme.radius.sm as u8, theme.ui.btn_bg_hover);
-        }
-        let icon = 16.0;
-        let icon_rect = delete.then(|| {
-            egui::Rect::from_center_size(
-                egui::pos2(rect.right() - padding - icon * 0.5, rect.center().y),
-                Vec2::splat(icon + 8.0),
-            )
-        });
-        let right = icon_rect.map_or(rect.right() - padding, |icon| icon.left() - 4.0);
-        let text = egui::WidgetText::from(
-            RichText::new(label)
-                .size(theme.text.body)
-                .color(theme.ui.text),
-        );
-        let galley = text.into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            (right - rect.left() - padding).max(0.0),
-            egui::TextStyle::Body,
-        );
-        ui.painter().galley(
-            egui::pos2(
-                rect.left() + padding,
-                rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            theme.ui.text,
-        );
-        let pointer = ui
-            .ctx()
-            .input(|input| input.pointer.interact_pos())
-            .unwrap_or(rect.min);
-        let over_icon = icon_rect.is_some_and(|icon| icon.contains(pointer));
-        // The delete appears under the pointer, as in TradingView, rather than on every row.
-        if let Some(icon_rect) = icon_rect.filter(|_| enabled && response.hovered()) {
-            let tint = if over_icon && enabled {
-                theme.ui.text
-            } else {
-                theme.ui.text_muted
-            };
-            embedded_icons::TRASH
-                .as_image_tinted(Vec2::splat(icon), tint)
-                .paint_at(
-                    ui,
-                    egui::Rect::from_center_size(icon_rect.center(), Vec2::splat(icon)),
-                );
-        }
-        crate::styles::focus::draw_focus_ring(ui, &response, theme.radius.sm as u8);
-        let clicked = enabled && response.clicked();
-        (clicked && !over_icon, clicked && over_icon)
-    }
-
-    fn draw_save_as_button(
-        &mut self,
-        ui: &mut Ui,
-        theme: &Theme,
-        action: SettingsAction,
-    ) -> SettingsAction {
-        if Self::template_menu_row(
-            ui,
-            theme,
-            &l10n::text(ui.ctx(), "Save as..."),
-            false,
-            self.templates.ready(),
-        )
-        .0
-        {
-            // The dialog takes over, as TradingView's does, with an empty name to type or pick.
-            self.save_name = Some(String::new());
-            self.template_menu_open = false;
-        }
-        if let Some(error) = &self.templates.error {
-            ui.colored_label(ui.visuals().error_fg_color, l10n::text(ui.ctx(), error));
-            if !self.templates.ready()
-                && ui
-                    .button(l10n::text(ui.ctx(), "Retry loading templates"))
-                    .clicked()
-            {
-                self.templates.reload();
-            }
-        }
-
-        action
-    }
-
-    /// TradingView's "Save template as": type a new name, or pick one already saved to replace it.
-    fn draw_save_template_dialog(
-        &mut self,
-        ctx: &Context,
-        theme: &Theme,
-        mut action: SettingsAction,
-    ) -> SettingsAction {
-        let Some(mut name) = self.save_name.take() else {
-            return action;
-        };
-        let names: Vec<String> = self.templates.entries().keys().cloned().collect();
-        let mut open = true;
-        let mut save = false;
-        let mut cancel = false;
-        Modal::new("save_template", "Save template as")
-            .width(440.0)
-            .show(ctx, &mut open, |ui| {
-                ui.label(
-                    RichText::new(l10n::text(ui.ctx(), "Template name:"))
-                        .size(theme.text.small)
-                        .color(theme.ui.text_muted),
-                );
-                ui.add_space(theme.spacing.xs);
-                let popup_id = ui.scope_id().with("template_names");
-                let mut arrow = None;
-                let field = egui::Frame::new()
-                    .fill(theme.ui.panel_bg)
-                    .stroke(egui::Stroke::new(
-                        DESIGN_TOKENS.stroke.hairline,
-                        theme.ui.border_control,
-                    ))
-                    .corner_radius(theme.radius.md as u8)
-                    .inner_margin(egui::Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let edit = ui.add_sized(
-                                Vec2::new((ui.available_width() - 28.0).max(0.0), 24.0),
-                                egui::TextEdit::singleline(&mut name).frame(egui::Frame::NONE),
-                            );
-                            // TradingView puts the cursor in the name field as the dialog opens.
-                            edit.request_focus();
-                            let icon = if egui::Popup::is_id_open(ui.ctx(), popup_id) {
-                                &embedded_icons::CHEVRON_UP
-                            } else {
-                                &embedded_icons::CHEVRON_DOWN
-                            };
-                            arrow = Some(IconButton::new(icon).size(ButtonSize::SM).show(ui));
-                        });
-                    });
-                if let Some(arrow) = arrow {
-                    let rect = field.response.rect;
-                    // The list hangs under the whole field and its rows fill it, as in TradingView.
-                    egui::Popup::menu(&arrow)
-                        .anchor(rect)
-                        .id(popup_id)
-                        .width(rect.width())
-                        .show(|ui| {
-                            egui::ScrollArea::vertical()
-                                // Without this the area shrinks to the widest name, and the
-                                // rows stop at the field's left edge.
-                                .auto_shrink([false, true])
-                                .max_height(
-                                    DESIGN_TOKENS
-                                        .sizing
-                                        .settings_dialog
-                                        .template_menu_max_height,
-                                )
-                                .show(ui, |ui| {
-                                    if let Some(picked) = Self::template_name_rows(ui, &names) {
-                                        name = picked;
-                                    }
-                                });
-                        });
-                }
-                if let Some(error) = &self.templates.error {
-                    ui.colored_label(theme.ui.error, l10n::text(ui.ctx(), error));
-                }
-                ui.add_space(theme.spacing.md);
-                let can_save = self.templates.ready() && !name.trim().is_empty();
-                // A fixed row: a plain right-to-left layout would stretch to the window height.
-                ui.allocate_ui_with_layout(
-                    Vec2::new(
-                        ui.available_width(),
-                        DESIGN_TOKENS.sizing.settings_dialog.button_height,
-                    ),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        save = Button::new(l10n::text(ui.ctx(), "Save"))
-                            .primary()
-                            .enabled(can_save)
-                            .show(ui)
-                            .clicked()
-                            || (can_save && ui.input(|input| input.key_pressed(egui::Key::Enter)));
-                        cancel = Button::new(l10n::text(ui.ctx(), "Cancel"))
-                            .ghost()
-                            .show(ui)
-                            .clicked();
-                    },
-                );
-            });
-
-        if save {
-            let name = name.trim().to_owned();
-            match self.save_template(&name) {
-                Some(saved) => action = saved,
-                // Keep the dialog and the typed name, so the error above it can be read.
-                None => self.save_name = Some(name),
-            }
-        } else if open && !cancel {
-            self.save_name = Some(name);
-        }
-        action
-    }
-
-    /// Saves the dialog's settings under `name`, replacing the template of that name if there is
-    /// one. Returns the action to report, or `None` when the store refused the write.
-    fn save_template(&mut self, name: &str) -> Option<SettingsAction> {
-        match self.templates.save(name, self.settings.clone()) {
-            Ok(()) => {
-                self.template_name = name.to_owned();
-                Some(SettingsAction::SaveTemplate(name.to_owned()))
-            }
-            Err(error) => {
-                self.templates.error = Some(error);
-                None
-            }
-        }
-    }
-
-    /// The saved names offered under the name field; returns the one clicked, if any.
-    fn template_name_rows(ui: &mut Ui, names: &[String]) -> Option<String> {
-        let mut picked = None;
-        for name in names {
-            if ui.selectable_label(false, name).clicked() {
-                picked = Some(name.clone());
-                ui.close();
-            }
-        }
-        picked
-    }
-
-    fn draw_template_list(
-        &mut self,
-        ui: &mut Ui,
-        theme: &Theme,
-        mut action: SettingsAction,
-    ) -> SettingsAction {
-        let templates: Vec<String> = self.templates.entries().keys().cloned().collect();
-
-        if templates.is_empty() {
-            ui.label(
-                RichText::new(l10n::text(ui.ctx(), "No saved templates"))
-                    .size(theme.text.small)
-                    .color(theme.ui.text_secondary),
+            let colors = &mut self.settings.candle_colors;
+            let style = crate::model::VolumeCandlesStyle::drawn_before_style(
+                colors.body_up,
+                colors.body_down,
             );
-        } else {
-            for name in templates {
-                action = self.draw_template_item(ui, theme, name, action);
-            }
+            *colors = crate::widget::settings::CandleColorConfig {
+                color_by_previous_close: colors.color_by_previous_close,
+                show_body: style.body_visible,
+                show_border: style.border_visible,
+                show_wick: style.wick_visible,
+                body_up: style.body_up,
+                body_down: style.body_down,
+                border_up: style.border_up,
+                border_down: style.border_down,
+                wick_up: style.wick_up,
+                wick_down: style.wick_down,
+            };
+            params.styles.volume_candles = style;
         }
-        action
-    }
-
-    fn draw_template_item(
-        &mut self,
-        ui: &mut Ui,
-        theme: &Theme,
-        name: String,
-        mut action: SettingsAction,
-    ) -> SettingsAction {
-        let (load, delete) = Self::template_menu_row(
-            ui,
-            theme,
-            &l10n::text(ui.ctx(), &name),
-            true,
-            self.templates.ready(),
-        );
-
-        if load {
-            if let Some(template) = self.templates.entries().get(&name) {
-                let kind = self.settings.chart_type;
-                let params = template
-                    .chart_type_params
-                    .clone()
-                    .or_else(|| self.settings.chart_type_params.clone());
-                let source = template.price_source.or(self.settings.price_source);
-                // Choices a template saved before they existed lacks stay as the dialog shows
-                // them. Its font family stays unset: that keeps the chart's, and tells
-                // `apply_to_chart` that the template holds the whole bars of a right margin.
-                let scales = &self.settings.scales_and_lines;
-                let line_source = template
-                    .scales_and_lines
-                    .price_line_source
-                    .or(scales.price_line_source);
-                let separator = template
-                    .scales_and_lines
-                    .thousands_sep
-                    .or(scales.thousands_sep);
-                let session_breaks = template
-                    .show_session_breaks
-                    .or(self.settings.show_session_breaks);
-                // The whole bars of the margin shown, or its pixels, are an unedited margin, which
-                // stays as shown.
-                let shown = &self.settings.margins;
-                let right_bars = if (template.scales_appearance.font_family.is_none()
-                    && template.margins.right_bars == shown.right_bars.trunc())
-                    || (template.margins.right_pixels.is_some()
-                        && template.margins.right_pixels == shown.right_pixels)
-                {
-                    shown.right_bars
-                } else {
-                    template.margins.right_bars
-                };
-                self.settings = template.clone();
-                self.settings.chart_type = kind;
-                self.settings.chart_type_params = params;
-                self.settings.price_source = source;
-                self.settings.scales_and_lines.price_line_source = line_source;
-                self.settings.scales_and_lines.thousands_sep = separator;
-                self.settings.show_session_breaks = session_breaks;
-                self.settings.margins.right_bars = right_bars;
-                // A template saved before volume candles had a style shows what they drew, which
-                // Ok then applies with any edits made before it.
-                if kind == crate::model::ChartType::VolumeCandles
-                    && let Some(params) = &mut self.settings.chart_type_params
-                    && (template.chart_type_params.is_none()
-                        || params.styles.volume_candles.is_saved_without_style())
-                {
-                    let colors = &mut self.settings.candle_colors;
-                    let style = crate::model::VolumeCandlesStyle::drawn_before_style(
-                        colors.body_up,
-                        colors.body_down,
-                    );
-                    *colors = crate::widget::settings::CandleColorConfig {
-                        color_by_previous_close: colors.color_by_previous_close,
-                        show_body: style.body_visible,
-                        show_border: style.border_visible,
-                        show_wick: style.wick_visible,
-                        body_up: style.body_up,
-                        body_down: style.body_down,
-                        border_up: style.border_up,
-                        border_down: style.border_down,
-                        wick_up: style.wick_up,
-                        wick_down: style.wick_down,
-                    };
-                    params.styles.volume_candles = style;
-                }
-                self.template_name = name.clone();
-                self.update_color_pickers_from_settings();
-                action = SettingsAction::LoadTemplate(name.clone());
-            }
-            self.template_menu_open = false;
-        }
-        if delete {
-            match self.templates.delete(&name) {
-                Ok(()) => {
-                    if self.template_name == name {
-                        self.template_name.clear();
-                    }
-                }
-                Err(error) => self.templates.error = Some(error),
-            }
-        }
-        action
+        self.update_color_pickers_from_settings();
+        SettingsAction::LoadTemplate(name.to_owned())
     }
 
     fn draw_reset_button(&mut self, ui: &mut Ui, theme: &Theme) {
@@ -1081,26 +677,16 @@ impl SettingsDialog {
         ) {
             self.settings.candle_colors.show_border = true;
         }
-        self.template_name.clear();
+        self.template_menu.set_name("");
         self.update_color_pickers_from_settings();
-        self.template_menu_open = false;
-    }
-
-    fn handle_template_menu_close(&mut self, ui: &Ui, template_btn: &Response, menu_rect: Rect) {
-        if ui.input(|i| i.pointer.any_click())
-            && !template_btn.hovered()
-            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-            && !menu_rect.contains(pos)
-        {
-            self.template_menu_open = false;
-        }
+        self.template_menu.close();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::Pos2;
+    use egui::{Pos2, Rect};
 
     #[test]
     fn reset_colours_match_a_new_chart_under_each_theme() {
@@ -1644,44 +1230,15 @@ mod tests {
 
     #[test]
     fn save_as_opens_the_template_dialog_with_an_empty_name() {
-        let ctx = Context::default();
         let mut dialog = SettingsDialog::new();
-        let mut frame = |events| {
-            let mut action = SettingsAction::None;
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    action = dialog.draw_save_as_button(ui, &Theme::light(), SettingsAction::None);
-                },
-            );
-            let save_as = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Save as..." => {
-                    Some(text.pos + text.galley.size() / 2.0)
-                }
-                _ => None,
-            });
-            output.drop_without_applying_deltas();
-            assert!(
-                matches!(action, SettingsAction::None),
-                "opening the name dialog must not save a template"
-            );
-            save_as
-        };
-        let pos = frame(vec![]).unwrap();
-        frame(vec![egui::Event::PointerMoved(pos)]);
-        for pressed in [true, false] {
-            frame(vec![egui::Event::PointerButton {
-                pos,
-                pressed,
-                button: egui::PointerButton::Primary,
-                modifiers: Default::default(),
-            }]);
-        }
+        dialog.open(ChartSettingsState::default());
+        let action = click_through(&mut dialog, &["Template", "Save as..."]);
+        assert!(
+            matches!(action, SettingsAction::None),
+            "opening the name dialog must not save a template"
+        );
         assert_eq!(
-            dialog.save_name.as_deref(),
+            dialog.template_menu.save_name.as_deref(),
             Some(""),
             "an empty name to type"
         );
@@ -1696,14 +1253,14 @@ mod tests {
         let settings = ChartSettingsState::default();
         dialog.templates.save("Blue", settings.clone()).unwrap();
         dialog.open(settings);
-        // The menu opens under the button once the dialog has laid it out.
+        // The menu opens above the button once the dialog has laid it out.
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))),
             ..Default::default()
         };
         let mut output = None;
         for open in [false, false, true, true] {
-            dialog.template_menu_open = open;
+            dialog.template_menu.open = open;
             let rendered = ctx.run_ui(input.clone(), |ui| {
                 let _ = dialog.show(ui.ctx(), &theme);
             });
@@ -1728,77 +1285,6 @@ mod tests {
         output.drop_without_applying_deltas();
     }
 
-    /// A template row picks the template anywhere but on its delete, which sits at the right
-    /// edge as TradingView draws it.
-    #[test]
-    fn a_template_row_deletes_only_on_the_trash_at_its_right() {
-        let theme = Theme::light();
-        for delete in [false, true] {
-            let ctx = Context::default();
-            crate::theme::apply_to_egui(&ctx, &theme);
-            crate::icons::install_loader(&ctx);
-            let result = std::cell::Cell::new((false, false));
-            let frame = |events| {
-                let output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0))),
-                        events,
-                        ..Default::default()
-                    },
-                    |ui| {
-                        egui::CentralPanel::default().show(ui, |ui| {
-                            ui.set_width(260.0);
-                            result.set(SettingsDialog::template_menu_row(
-                                ui, &theme, "Blue", true, true,
-                            ));
-                        });
-                    },
-                );
-                // The trash paints as its own small rectangle; the panel behind fills the screen.
-                let trash = output.shapes.iter().find_map(|shape| match &shape.shape {
-                    egui::Shape::Rect(rect) if rect.rect.width() < 100.0 => {
-                        Some(rect.rect.center())
-                    }
-                    _ => None,
-                });
-                let name = output.shapes.iter().find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.text() == "Blue" => {
-                        Some(text.pos + text.galley.size() / 2.0)
-                    }
-                    _ => None,
-                });
-                output.drop_without_applying_deltas();
-                (trash, name)
-            };
-            let (trash, name) = frame(vec![]);
-            assert!(
-                trash.is_none(),
-                "no delete until the row is under the pointer"
-            );
-            let name = name.expect("the template name");
-            frame(vec![egui::Event::PointerMoved(name)]);
-            let trash = frame(vec![])
-                .0
-                .expect("the delete appears under the pointer");
-            assert!(name.x < trash.x, "the delete sits right of the name");
-            let pos = if delete { trash } else { name };
-            frame(vec![egui::Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                result.set((false, false));
-                frame(vec![egui::Event::PointerButton {
-                    pos,
-                    pressed,
-                    button: egui::PointerButton::Primary,
-                    modifiers: Default::default(),
-                }]);
-            }
-            assert_eq!(
-                result.get(),
-                if delete { (false, true) } else { (true, false) }
-            );
-        }
-    }
-
     /// The settings dialog offers TradingView's "Save template as" dialog, with a name to type
     /// and a way to pick one already saved.
     #[test]
@@ -1808,7 +1294,7 @@ mod tests {
         crate::theme::apply_to_egui(&ctx, &theme);
         let mut dialog = SettingsDialog::new();
         dialog.open(ChartSettingsState::default());
-        dialog.save_name = Some(String::new());
+        dialog.template_menu.save_name = Some(String::new());
         let mut shown = [false; 3];
         let mut label_y = 0.0;
         let mut cancel_y = 0.0;
@@ -1861,9 +1347,11 @@ mod tests {
         saved.margins.top_percent = 25.0;
         dialog.templates.save("Loaded", saved).unwrap();
         dialog.settings.margins.top_percent = 5.0;
-        let action = dialog.save_template("Loaded").expect("saved");
+        dialog.open(dialog.settings.clone());
+        dialog.template_menu.save_name = Some("Loaded".into());
+        let action = click_through(&mut dialog, &["Save"]);
         assert!(matches!(action, SettingsAction::SaveTemplate(ref name) if name == "Loaded"));
-        assert_eq!(dialog.template_name, "Loaded");
+        assert_eq!(dialog.template_menu.name(), "Loaded");
         assert_eq!(
             dialog.templates.entries()["Loaded"].margins.top_percent,
             5.0,
@@ -1871,44 +1359,6 @@ mod tests {
         );
     }
 
-    /// Picking a saved name in the dialog's list fills the field, so saving replaces that
-    /// template rather than creating another.
-    #[test]
-    fn the_save_template_dialog_picks_a_saved_name_from_its_list() {
-        let ctx = Context::default();
-        crate::theme::apply_to_egui(&ctx, &Theme::light());
-        let names = ["Black".to_owned(), "Blue".to_owned()];
-        let mut picked = None;
-        let mut frame = |events| {
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))),
-                    events,
-                    ..Default::default()
-                },
-                |ui| picked = SettingsDialog::template_name_rows(ui, &names),
-            );
-            let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Blue" => {
-                    Some(text.pos + text.galley.size() / 2.0)
-                }
-                _ => None,
-            });
-            output.drop_without_applying_deltas();
-            pos
-        };
-        let pos = frame(vec![]).expect("the saved names are listed");
-        frame(vec![egui::Event::PointerMoved(pos)]);
-        for pressed in [true, false] {
-            frame(vec![egui::Event::PointerButton {
-                pos,
-                pressed,
-                button: egui::PointerButton::Primary,
-                modifiers: Default::default(),
-            }]);
-        }
-        assert_eq!(picked.as_deref(), Some("Blue"));
-    }
 
     #[test]
     fn grid_colour_pickers_follow_the_visible_directions() {
@@ -2358,7 +1808,7 @@ mod tests {
             crate::theme::apply_to_egui(&ctx, &theme);
             let mut dialog = SettingsDialog::new();
             dialog.open(ChartSettingsState::default());
-            dialog.template_name = "Long template name ".repeat(20);
+            dialog.template_menu.set_name("Long template name ".repeat(20));
             for size in [
                 Vec2::new(1440.0, 900.0),
                 Vec2::new(600.0, 400.0),
@@ -2582,44 +2032,8 @@ mod tests {
 
     /// Clicks the entry of the template `name` in the template menu, which loads it.
     fn load_template(dialog: &mut SettingsDialog, name: &str) {
-        let ctx = Context::default();
-        let mut item = None;
-        for step in 0..4 {
-            let events = match (step, item) {
-                (2, Some(pos)) | (3, Some(pos)) => vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        pressed: step == 2,
-                        button: egui::PointerButton::Primary,
-                        modifiers: Default::default(),
-                    },
-                ],
-                _ => vec![],
-            };
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    dialog.draw_template_item(
-                        ui,
-                        &Theme::light(),
-                        name.into(),
-                        SettingsAction::None,
-                    );
-                },
-            );
-            item = item.or(output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == name => {
-                    Some(text.pos + text.galley.size() / 2.0)
-                }
-                _ => None,
-            }));
-            output.drop_without_applying_deltas();
-        }
-        assert_eq!(dialog.template_name, name);
+        click_through(dialog, &["Template", name]);
+        assert_eq!(dialog.template_menu.name(), name);
     }
 
     /// Choosing a family next to the font size draws the labels of the price, study and time
@@ -2850,7 +2264,7 @@ mod tests {
                 .unwrap();
         }
         dialog.open(ChartSettingsState::default());
-        dialog.save_name = Some(String::new());
+        dialog.template_menu.save_name = Some(String::new());
         let mut frame = |events| {
             let output = ctx.run_ui(
                 egui::RawInput {

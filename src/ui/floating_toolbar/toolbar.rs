@@ -397,9 +397,8 @@ impl FloatingSelectionToolbar {
                                 self.position += drag.drag_delta();
                             }
                             Self::render_separator(ui);
-                            if self.minimal {
-                                self.templates_button(ui, &mut action);
-                            } else {
+                            self.templates_button(ui, &mut action);
+                            if !self.minimal {
                             ui.add_enabled_ui(!self.is_locked, |ui| {
                                 ui.horizontal(|ui| {
                                     for (idx, slot) in self.color_slots.iter_mut().enumerate() {
@@ -493,14 +492,11 @@ impl FloatingSelectionToolbar {
                             {
                                 action = Some(FloatingToolbarAction::ToggleLock);
                             }
-                            if ui
-                                .add_enabled_ui(!self.is_locked, |ui| {
-                                    IconButton::new(&icons::TRASH)
-                                        .size(ButtonSize::SM)
-                                        .tooltip("Delete")
-                                        .show(ui)
-                                })
-                                .inner
+                            if IconButton::new(&icons::TRASH)
+                                .size(ButtonSize::SM)
+                                .tooltip("Delete")
+                                .enabled(!self.is_locked)
+                                .show(ui)
                                 .clicked()
                             {
                                 action = Some(FloatingToolbarAction::Delete);
@@ -564,6 +560,12 @@ impl FloatingSelectionToolbar {
             .sizing
             .settings_dialog
             .template_menu_max_height;
+        let templates: Vec<(String, String)> = self
+            .templates
+            .iter()
+            .filter(|(key, _)| key.starts_with(&self.template_prefix))
+            .cloned()
+            .collect();
         let mut open = self.templates_open;
         let frame = TemplateMenu::popup_frame(ui, &theme);
         egui::Popup::menu(&button)
@@ -575,40 +577,52 @@ impl FloatingSelectionToolbar {
             .frame(frame)
             .show(|ui| {
                 ui.set_width(width);
-                ui.label(
-                    egui::RichText::new(l10n::text(
-                        ui.ctx(),
-                        "Apply Default Drawing Template",
-                    ))
-                    .size(theme.text.small)
-                    .color(theme.ui.text_secondary),
-                );
+                if !self.minimal
+                    && TemplateMenu::row(
+                        ui,
+                        &theme,
+                        &l10n::text(ui.ctx(), "Save Drawing Template As..."),
+                        false,
+                        true,
+                    )
+                    .0
+                {
+                    self.templates_open = false;
+                    *action = Some(FloatingToolbarAction::DrawingMenu(
+                        DrawingContextMenuAction::SaveTemplate,
+                    ));
+                }
+                if TemplateMenu::row(
+                    ui,
+                    &theme,
+                    &l10n::text(ui.ctx(), "Apply Default Drawing Template"),
+                    false,
+                    true,
+                )
+                .0
+                {
+                    self.templates_open = false;
+                    *action = Some(FloatingToolbarAction::DrawingMenu(
+                        DrawingContextMenuAction::ApplyDefaultTemplate,
+                    ));
+                }
+                if templates.is_empty() {
+                    return;
+                }
+                ui.separator();
                 egui::ScrollArea::vertical()
                     .max_height(max_height)
                     .show(ui, |ui| {
-                        let templates: Vec<(String, String)> = self
-                            .templates
-                            .iter()
-                            .filter(|(key, _)| key.starts_with(&self.template_prefix))
-                            .cloned()
-                            .collect();
-                        if templates.is_empty() {
-                            ui.label(
-                                egui::RichText::new(l10n::text(ui.ctx(), "No saved templates"))
-                                    .size(theme.text.small)
-                                    .color(theme.ui.text_secondary),
-                            );
-                        }
-                        for (key, name) in templates {
-                            let (load, delete) = TemplateMenu::row(ui, &theme, &name, true, true);
+                        for (key, name) in &templates {
+                            let (load, delete) = TemplateMenu::row(ui, &theme, name, true, true);
                             if load {
                                 self.templates_open = false;
                                 *action = Some(FloatingToolbarAction::DrawingMenu(
-                                    DrawingContextMenuAction::ApplyTemplate(key),
+                                    DrawingContextMenuAction::ApplyTemplate(key.clone()),
                                 ));
                             } else if delete {
                                 *action = Some(FloatingToolbarAction::DrawingMenu(
-                                    DrawingContextMenuAction::DeleteTemplate(key),
+                                    DrawingContextMenuAction::DeleteTemplate(key.clone()),
                                 ));
                             }
                         }
@@ -665,6 +679,22 @@ impl FloatingSelectionToolbar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every text a frame painted, in paint order.
+    fn painted_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            collect(&clipped.shape, &mut out);
+        }
+        out
+    }
 
     /// A palette swatch keeps the opacity of a translucent line, such as a highlighter's, and of
     /// a fill.
@@ -775,7 +805,7 @@ mod tests {
             frame(false).drop_without_applying_deltas();
             frame(false).drop_without_applying_deltas();
             let alert = locked.then_some("Add alert");
-            for label in ["Settings"]
+            for label in ["Templates", "Settings"]
                 .into_iter()
                 .chain(alert)
                 .chain([if locked { "Unlock" } else { "Lock" }])
@@ -1109,17 +1139,6 @@ mod tests {
     /// The quick panel's template list offers only the active tool's templates.
     #[test]
     fn the_quick_panel_lists_only_the_active_tools_templates() {
-        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
-            match shape {
-                egui::Shape::Vec(shapes) => {
-                    for shape in shapes {
-                        texts(shape, out);
-                    }
-                }
-                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
-                _ => {}
-            }
-        }
         let ctx = egui::Context::default();
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
@@ -1134,21 +1153,101 @@ mod tests {
             ("Trend Line / Mine".into(), "Mine".into()),
             ("Rectangle / Other".into(), "Other".into()),
         ]);
-        toolbar.templates_open = true;
         let mut shown = Vec::new();
         for _ in 0..3 {
             toolbar.templates_open = true;
             let mut output = ctx.run_ui(raw.clone(), |ui| {
                 toolbar.show_and_apply(ui, &mut chart);
             });
-            shown.clear();
-            for shape in &output.shapes {
-                texts(&shape.shape, &mut shown);
-            }
+            shown = painted_texts(&output.shapes);
             output.drop_without_applying_deltas();
         }
         assert!(shown.iter().any(|text| text == "Mine"), "{shown:?}");
         assert!(!shown.iter().any(|text| text == "Other"), "{shown:?}");
     }
 
+    /// Without saved templates the quick panel offers only the default-template row, without a
+    /// save row or an empty list.
+    #[test]
+    fn the_quick_panel_offers_only_the_default_template_without_saved_templates() {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut chart = Chart::new(crate::model::BarData::new());
+        chart
+            .drawings_mut()
+            .set_active_tool(Some(DrawingToolType::TrendLine));
+        let mut toolbar = FloatingSelectionToolbar::new();
+        let mut shown = Vec::new();
+        for _ in 0..3 {
+            toolbar.templates_open = true;
+            let mut output = ctx.run_ui(raw.clone(), |ui| {
+                toolbar.show_and_apply(ui, &mut chart);
+            });
+            shown = painted_texts(&output.shapes);
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            shown
+                .iter()
+                .any(|text| text == "Apply Default Drawing Template"),
+            "{shown:?}"
+        );
+        assert!(
+            !shown
+                .iter()
+                .any(|text| text == "Save Drawing Template As..."),
+            "{shown:?}"
+        );
+        assert!(
+            !shown.iter().any(|text| text == "No saved templates"),
+            "{shown:?}"
+        );
+    }
+
+    /// A completed drawing's expanded panel offers saving a template as well as applying the
+    /// default one.
+    #[test]
+    fn the_expanded_panel_offers_saving_and_applying_a_template() {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut chart = Chart::new(crate::model::BarData::new());
+        let mut drawing = crate::drawings::Drawing::new(7, DrawingToolType::TrendLine);
+        drawing.completed = true;
+        chart.drawings_mut().drawings.push(drawing);
+        chart.drawings_mut().select(7);
+        let mut toolbar = FloatingSelectionToolbar::new();
+        // The first frame selects the drawing and hides the menu.
+        ctx.run_ui(raw.clone(), |ui| {
+            toolbar.show_and_apply(ui, &mut chart);
+        })
+        .drop_without_applying_deltas();
+        assert!(!toolbar.minimal);
+        let mut shown = Vec::new();
+        for _ in 0..3 {
+            toolbar.templates_open = true;
+            let mut output = ctx.run_ui(raw.clone(), |ui| {
+                toolbar.show_and_apply(ui, &mut chart);
+            });
+            shown = painted_texts(&output.shapes);
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            shown
+                .iter()
+                .any(|text| text == "Save Drawing Template As..."),
+            "{shown:?}"
+        );
+        assert!(
+            shown
+                .iter()
+                .any(|text| text == "Apply Default Drawing Template"),
+            "{shown:?}"
+        );
+    }
 }

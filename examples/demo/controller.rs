@@ -3974,6 +3974,34 @@ impl DemoApp {
         action: DrawingContextMenuAction,
     ) {
         match &action {
+            DrawingContextMenuAction::SaveTemplate => {
+                if let Some(template) = self.current_drawing_template() {
+                    self.drawing_templates
+                        .set_key_prefix(drawing_template_prefix(&template));
+                    self.drawing_templates.open(template);
+                }
+                return;
+            }
+            DrawingContextMenuAction::ApplyDefaultTemplate => {
+                if let Some(id) = self.chart.drawings().sel_drawing() {
+                    let tool = self
+                        .chart
+                        .drawings()
+                        .drawings
+                        .iter()
+                        .find(|drawing| drawing.id == id)
+                        .map(|drawing| drawing.tool_type);
+                    if let Some(tool) = tool {
+                        let default = DrawingTemplate::from_drawing(
+                            &self.chart.drawings().default_drawing(id, tool),
+                        );
+                        self.load_drawing_template(default);
+                    }
+                } else if let Some(tool) = self.chart.drawings().active_tool() {
+                    self.chart.drawings_mut().tool_current.remove(&tool);
+                }
+                return;
+            }
             DrawingContextMenuAction::ApplyTemplate(key) => {
                 if let Some(template) = self
                     .drawing_templates

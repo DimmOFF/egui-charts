@@ -2337,8 +2337,8 @@ mod tests {
                 Theme::dark().ui.text_muted,
                 Theme::dark().ui.text_muted,
                 Theme::dark().ui.text,
-                // Black toward (55, 59, 70) at 0.6: (33, 35.4, 42).
-                Color32::from_rgb(33, 35, 42),
+                // Black toward (38, 38, 38) at 0.6: 0.6 * 38 = 22.8.
+                Color32::from_rgb(23, 23, 23),
             ),
             (
                 custom.clone(),

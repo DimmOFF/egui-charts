@@ -499,6 +499,10 @@ All notable changes to this project are documented in this file. The format is b
 - A star in a drawing bar flyout row adds the tool to the favourites or removes it, without selecting the tool; a favourite shows a filled star in the warning colour.
 - `ToolbarState::lock_all` and `ToolbarState::hide_drawings`, `hide_indicators`, `hide_positions` and `hide_orders` hold what the Lock button and the Hide menu show: the lock button is filled with a closed padlock while `lock_all` is set, and the Hide menu checks each hidden group. The bar sets them from the clicks it reports; a host that changes the chart's state elsewhere sets them too. Migration: struct literals of `ToolbarState` set the five fields or use `..ToolbarState::default()`.
 
+### Changed
+
+- The dark preset's floating surfaces are black and its secondary surfaces are a neutral dark grey, so dialogs, menus, fields, tooltips and crosshair labels no longer carry the previous blue-grey tint.
+
 ### Fixed
 
 - `SettingsStore` saves settings that hold fractional drawing defaults once instead of on every poll, and `flush` returns `true` again: serde_json's `float_roundtrip` feature is now enabled, so numbers read back exactly as written. Cargo enables the feature for every crate in the build that uses serde_json. ([#2953](https://github.com/userFRM/egui-charts/issues/2953))

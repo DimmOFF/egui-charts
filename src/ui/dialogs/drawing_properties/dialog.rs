@@ -11,7 +11,9 @@ use super::tabs::{
 };
 use crate::drawings::{Drawing, DrawingTemplate};
 use crate::services::StoreKind;
-use crate::ui::dialogs::templates::{TemplateMenu, TemplateMenuLeading, TemplateStore};
+use crate::ui::dialogs::templates::{
+    TemplateMenu, TemplateMenuLeading, TemplateStore, drawing_template_prefix,
+};
 use crate::ui_kit::ColorPickerState;
 use crate::ui_kit::dialog::{DialogFooter, DialogFrame, dialog_header};
 use crate::ui_kit::tab_bar::TabBar;
@@ -76,6 +78,12 @@ impl DrawingPropertiesDialog {
         self.error = None;
         self.template_menu.close();
         self.template_menu.set_name("");
+        // A template name is per drawing tool: two tools may both have a "Mine".
+        self.template_menu
+            .set_key_prefix(props.tool_settings.as_deref().map_or_else(
+                String::new,
+                drawing_template_prefix,
+            ));
         self.default_template = props.tool_settings.as_ref().map(|template| {
             DrawingTemplate::from_drawing(&Drawing::new(0, template.settings.tool_type))
         });
@@ -1119,7 +1127,55 @@ mod tests {
         chart.drawings_mut().drawings[0].tool_type = Tool::TrendLine;
         dialog.open_for_chart(&chart, DrawingId(7));
         click(&mut dialog, &mut chart, &ctx, "Template");
-        assert!(dialog.templates.delete("Thick line").is_ok());
+        let key = dialog
+            .templates
+            .entries()
+            .keys()
+            .next()
+            .cloned()
+            .expect("the saved template");
+        assert!(dialog.templates.delete(&key).is_ok());
         assert!(dialog.templates.entries().is_empty());
+    }
+
+    /// Two drawing tools may both save a template called "Mine" without replacing each other.
+    #[test]
+    fn the_same_template_name_is_kept_apart_for_each_drawing_tool() {
+        let ctx = Context::default();
+        let mut chart = Chart::new(BarData::new());
+        chart.drawings_mut().drawings.push(Drawing::new(7, Tool::TrendLine));
+        chart
+            .drawings_mut()
+            .drawings
+            .push(Drawing::new(8, Tool::Rect));
+        let mut dialog = DrawingPropertiesDialog::new();
+        for id in [7, 8] {
+            dialog.open_for_chart(&chart, DrawingId(id));
+            frame(&mut dialog, &mut chart, &ctx, vec![]);
+            click(&mut dialog, &mut chart, &ctx, "Template");
+            click(&mut dialog, &mut chart, &ctx, "Save as...");
+            frame(
+                &mut dialog,
+                &mut chart,
+                &ctx,
+                vec![Event::Text("Mine".into())],
+            );
+            click(&mut dialog, &mut chart, &ctx, "Save");
+        }
+        let entries = dialog.templates.entries();
+        assert_eq!(
+            entries.len(),
+            2,
+            "the same name overwrote the other tool's template"
+        );
+        let tools: Vec<_> = entries
+            .values()
+            .map(|template| template.settings.tool_type.as_str())
+            .collect();
+        assert!(
+            tools.contains(&Tool::TrendLine.as_str()) && tools.contains(&Tool::Rect.as_str()),
+            "{tools:?}"
+        );
+        assert!(entries.keys().all(|key| key.ends_with("Mine")));
     }
 }

@@ -10,6 +10,16 @@ pub use store::TemplateStore;
 
 pub use crate::drawings::DrawingTemplate;
 
+/// The key prefix that keeps each drawing tool's templates apart, so two tools may both save a
+/// template called "Mine" without replacing each other.
+pub fn drawing_template_prefix(template: &DrawingTemplate) -> String {
+    let tool = template.settings.tool_type.as_str();
+    match &template.settings.custom_tool {
+        Some(custom) => format!("{tool} / {custom} / "),
+        None => format!("{tool} / "),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -47,7 +47,9 @@ mod study_editor;
 mod templates;
 use egui_charts::services::StoreKind;
 use egui_charts::studies::StudyTemplateSet;
-use egui_charts::ui::dialogs::templates::{DrawingTemplate, TemplateDialog};
+use egui_charts::ui::dialogs::templates::{
+    DrawingTemplate, TemplateDialog, drawing_template_prefix,
+};
 #[path = "feeds.rs"]
 mod feeds;
 #[cfg(target_arch = "wasm32")]
@@ -2518,6 +2520,8 @@ impl DemoApp {
         match action {
             DrawingToolbarAction::ManageTemplates => {
                 if let Some(template) = self.current_drawing_template() {
+                    self.drawing_templates
+                        .set_key_prefix(drawing_template_prefix(&template));
                     self.drawing_templates.open(template);
                 } else {
                     self.drawing_templates.open_catalog();
@@ -2529,7 +2533,8 @@ impl DemoApp {
                     self.notify("Select a drawing first");
                     return;
                 };
-                if let Err(error) = self.drawing_templates.templates.save(&name, template) {
+                let key = format!("{}{name}", drawing_template_prefix(&template));
+                if let Err(error) = self.drawing_templates.templates.save(&key, template) {
                     self.notify(error);
                 }
                 return;
@@ -6676,9 +6681,11 @@ mod tests {
             .templates
             .save("Average", app.chart.study_template_set())
             .unwrap();
+        let trend = app.current_drawing_template().unwrap();
+        let trend_key = format!("{}Trend", drawing_template_prefix(&trend));
         app.drawing_templates
             .templates
-            .save("Trend", app.current_drawing_template().unwrap())
+            .save(&trend_key, trend)
             .unwrap();
         app.settings_dialog.templates.poll(&ctx);
         app.show_templates(&ctx);
@@ -6722,7 +6729,7 @@ mod tests {
         app.chart.drawings_mut().drawings.push(target);
         app.chart.drawings_mut().select(23);
         app.handle_drawing_toolbar(DrawingToolbarAction::LoadTemplate {
-            template_id: "Trend".into(),
+            template_id: trend_key,
         });
         let target = app
             .chart

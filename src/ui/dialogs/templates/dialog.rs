@@ -18,6 +18,8 @@ pub struct TemplateDialog<T> {
     pub is_open: bool,
     current: Option<T>,
     name: String,
+    /// Prefix of the stored keys, so tools that share a template name keep both documents.
+    key_prefix: String,
 }
 
 impl<T: Clone + Serialize + DeserializeOwned> TemplateDialog<T> {
@@ -28,7 +30,18 @@ impl<T: Clone + Serialize + DeserializeOwned> TemplateDialog<T> {
             is_open: false,
             current: None,
             name: String::new(),
+            key_prefix: String::new(),
         }
+    }
+
+    /// Keep this dialog's saves under `prefix`, apart from another tool's same-named ones.
+    pub fn set_key_prefix(&mut self, prefix: impl Into<String>) {
+        self.key_prefix = prefix.into();
+    }
+
+    /// The stored key of a name typed in the form.
+    fn key(&self, name: &str) -> String {
+        format!("{}{name}", self.key_prefix)
     }
 
     /// Open the name form for a snapshot of the current host settings.
@@ -80,7 +93,11 @@ impl<T: Clone + Serialize + DeserializeOwned> TemplateDialog<T> {
                             if let Some(current) = &mut self.current {
                                 choices(ui, current);
                             }
-                            let label = if self.templates.entries().contains_key(self.name.trim()) {
+                            let label = if self
+                                .templates
+                                .entries()
+                                .contains_key(&self.key(self.name.trim()))
+                            {
                                 "Replace"
                             } else {
                                 "Save"
@@ -92,7 +109,9 @@ impl<T: Clone + Serialize + DeserializeOwned> TemplateDialog<T> {
                                 )
                                 .clicked()
                                 && let Some(current) = &self.current
-                                && let Err(error) = self.templates.save(&self.name, current.clone())
+                                && let Err(error) = self
+                                    .templates
+                                    .save(&self.key(self.name.trim()), current.clone())
                             {
                                 self.templates.error = Some(error);
                             }

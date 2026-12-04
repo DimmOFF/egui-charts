@@ -2,7 +2,7 @@
 
 use super::{DemoApp, DemoSymbol};
 use egui_charts::studies::StudyTemplateSet;
-use egui_charts::ui::dialogs::templates::DrawingTemplate;
+use egui_charts::ui::dialogs::templates::{DrawingTemplate, drawing_template_prefix};
 
 impl DemoApp {
     pub(super) fn load_study_template(&mut self, template: &StudyTemplateSet) {
@@ -105,14 +105,16 @@ impl DemoApp {
             .templates
             .entries()
             .iter()
-            .map(
-                |(name, template)| egui_charts::ui::drawing_toolbar::DrawingTemplate {
-                    id: name.clone(),
-                    name: name.clone(),
+            .map(|(key, template)| {
+                let prefix = drawing_template_prefix(template);
+                let name = key.strip_prefix(&prefix).unwrap_or(key);
+                egui_charts::ui::drawing_toolbar::DrawingTemplate {
+                    id: key.clone(),
+                    name: name.to_owned(),
                     drawing_type: template.settings.tool_type.as_str().into(),
                     is_default: false,
-                },
-            )
+                }
+            })
             .collect();
     }
 }

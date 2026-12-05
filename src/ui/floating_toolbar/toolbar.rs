@@ -233,6 +233,8 @@ impl FloatingSelectionToolbar {
         };
         self.minimal = false;
         let id = drawing.id;
+        self.template_prefix =
+            drawing_template_key_prefix(drawing.tool_type, drawing.custom_tool.as_deref());
         let selected = (chart.symbol().to_owned(), id);
         if self.selected.as_ref() != Some(&selected) {
             self.hide();

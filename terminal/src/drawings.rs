@@ -5,12 +5,15 @@ use super::layout::{Region, panel_frame};
 use super::{Action, Terminal};
 use egui_charts::config::{CrosshairMode, CrosshairStyle};
 use egui_charts::drawings::{DrawingTemplate, DrawingToolType};
-use egui_charts::services::UserSettings;
+use egui_charts::services::{StoreKind, UserSettings};
 use egui_charts::ui::Control;
 use egui_charts::ui::context_menu::{ChartContextAction, ContextMenuAction};
 use egui_charts::ui::dialogs::{
     DrawingContextMenuAction, DrawingId, DrawingPropertiesAction, DrawingPropertiesDialog,
     LocalCopiesDialog, StudyContextMenuAction,
+};
+use egui_charts::ui::dialogs::templates::{
+    TemplateDialog, TemplateMenu, drawing_template_key_prefix, drawing_template_prefix,
 };
 use egui_charts::ui::drawing_toolbar::categories::cursors::CursorType;
 use egui_charts::ui::drawing_toolbar::{
@@ -44,7 +47,6 @@ fn study_from_tree_id(id: usize) -> Option<SeriesId> {
     }
 }
 
-#[derive(Default)]
 pub(super) struct State {
     toolbar: DrawingToolbar,
     selection_toolbar: FloatingSelectionToolbar,
@@ -52,6 +54,12 @@ pub(super) struct State {
     properties: DrawingPropertiesDialog,
     /// The copies of the active chart's drawings that the user kept in a conflict.
     local_copies: LocalCopiesDialog,
+    /// The saved drawing templates, shared by the quick panel and the drawing menu.
+    drawing_templates: TemplateDialog<DrawingTemplate>,
+    /// The "Save template as" form the quick panel and the menu open.
+    drawing_template_save: TemplateMenu,
+    /// The drawing snapshot waiting for a name in the save form.
+    drawing_template_save_pending: Option<DrawingTemplate>,
     /// Whether the data window is folded in its own panel.
     data_window_folded: bool,
     /// The last pointer position a chart reported, with its slot, which the data window reads
@@ -59,6 +67,24 @@ pub(super) struct State {
     crosshair: Option<(usize, ChartPointer)>,
     /// A colour picker drag of the object tree is in progress.
     colour_drag: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            toolbar: DrawingToolbar::default(),
+            selection_toolbar: FloatingSelectionToolbar::default(),
+            object_tree: ObjectTreePanel::default(),
+            properties: DrawingPropertiesDialog::default(),
+            local_copies: LocalCopiesDialog::default(),
+            drawing_templates: TemplateDialog::new(StoreKind::DrawingTemplates),
+            drawing_template_save: TemplateMenu::default(),
+            drawing_template_save_pending: None,
+            data_window_folded: false,
+            crosshair: None,
+            colour_drag: false,
+        }
+    }
 }
 
 impl Terminal {
@@ -73,6 +99,12 @@ impl Terminal {
         // in other groups; they stay hidden until those take them over.
         for control in [Control::Trading, Control::Templates] {
             self.drawings.toolbar.set_control_visible(control, false);
+        }
+        if let Some(storage) = self.services.storage.clone() {
+            self.drawings
+                .drawing_templates
+                .templates
+                .set_storage(storage);
         }
     }
 
@@ -92,6 +124,23 @@ impl Terminal {
             self.chart_mut()
                 .user_action(|chart| chart.drawings_mut().end_drag_handle());
         }
+        self.drawings.drawing_templates.templates.poll(ctx);
+        let templates: Vec<(String, String)> = self
+            .drawings
+            .drawing_templates
+            .templates
+            .entries()
+            .iter()
+            .map(|(key, template)| {
+                let prefix = drawing_template_prefix(template);
+                let name = key.strip_prefix(&prefix).unwrap_or(key);
+                (key.clone(), name.to_owned())
+            })
+            .collect();
+        self.drawings
+            .selection_toolbar
+            .set_templates(templates.clone());
+        self.menus.set_drawing_templates(templates);
     }
 
     pub(super) fn drawings_show(&mut self, ui: &mut egui::Ui, region: Region) {
@@ -112,6 +161,7 @@ impl Terminal {
                     self.emit(Action::ChartMenu(ChartContextAction::Drawing(action)));
                 }
                 self.show_drawing_properties(ui.ctx());
+                self.show_drawing_template_save(ui.ctx());
                 self.drawings
                     .local_copies
                     .show(ui.ctx(), &mut self.charts[self.active]);
@@ -257,7 +307,9 @@ impl Terminal {
     }
 
     pub(super) fn drawings_modal(&self) -> bool {
-        self.drawings.properties.is_open || self.drawings.local_copies.is_open()
+        self.drawings.properties.is_open
+            || self.drawings.local_copies.is_open()
+            || self.drawings.drawing_template_save.save_dialog_open()
     }
 
     /// Offers the copies kept of the drawings of `symbol`, if the active chart shows it.
@@ -508,6 +560,85 @@ impl Terminal {
 
     /// Performs a drawing menu action on the drawing the library selected for the menu.
     fn perform_drawing_menu(&mut self, action: DrawingContextMenuAction) {
+        // Template actions address their drawing by id or the tool, before the selected one.
+        match &action {
+            DrawingContextMenuAction::SaveTemplate(id) => {
+                let template = self
+                    .chart()
+                    .drawings()
+                    .drawings
+                    .iter()
+                    .find(|drawing| drawing.id == *id)
+                    .map(DrawingTemplate::from_drawing);
+                if let Some(template) = template {
+                    self.drawings.drawing_template_save.set_key_prefix(
+                        drawing_template_key_prefix(
+                            template.settings.tool_type,
+                            template.settings.custom_tool.as_deref(),
+                        ),
+                    );
+                    self.drawings.drawing_template_save.open_save();
+                    self.drawings.drawing_template_save_pending = Some(template);
+                }
+                return;
+            }
+            DrawingContextMenuAction::ApplyDefaultTemplate => {
+                if let Some(id) = self.chart().drawings().sel_drawing() {
+                    let default = {
+                        let manager = self.chart().drawings();
+                        manager
+                            .drawings
+                            .iter()
+                            .find(|drawing| drawing.id == id)
+                            .map(|drawing| {
+                                DrawingTemplate::from_drawing(
+                                    &manager.default_drawing(id, drawing.tool_type),
+                                )
+                            })
+                    };
+                    if let Some(default) = default {
+                        self.load_drawing_template(default);
+                    }
+                } else if let Some(tool) = self.chart().drawings().active_tool() {
+                    self.chart_mut().drawings_mut().tool_current.remove(&tool);
+                }
+                return;
+            }
+            DrawingContextMenuAction::ApplyTemplate(key) => {
+                let template = self
+                    .drawings
+                    .drawing_templates
+                    .templates
+                    .entries()
+                    .get(key)
+                    .cloned();
+                if let Some(template) = template {
+                    if self.chart().drawings().sel_drawing().is_some() {
+                        self.load_drawing_template(template);
+                    } else {
+                        let tool = template.settings.tool_type;
+                        let manager = self.chart_mut().drawings_mut();
+                        manager.tool_defaults.insert(tool, template);
+                        manager.tool_current.remove(&tool);
+                    }
+                }
+                return;
+            }
+            DrawingContextMenuAction::DeleteTemplate(key) => {
+                if let Err(error) = self.drawings.drawing_templates.templates.delete(key) {
+                    self.toasts.error(error);
+                }
+                return;
+            }
+            DrawingContextMenuAction::ObjectTree => {
+                self.open_panel(SidePanel::ObjectTree);
+                if let Some(id) = self.chart().drawings().sel_drawing() {
+                    self.drawings.object_tree.state_mut().select(id);
+                }
+                return;
+            }
+            _ => {}
+        }
         let Some(id) = self.chart().drawings().sel_drawing() else {
             return;
         };
@@ -555,6 +686,33 @@ impl Terminal {
         }
     }
 
+    /// Replaces drawing `id`'s settings with `template`, as one undo step.
+    fn load_drawing_template(&mut self, template: DrawingTemplate) {
+        let Some(id) = self.chart().drawings().sel_drawing() else {
+            self.toasts.info("Select a drawing first");
+            return;
+        };
+        let Some(mut edited) = self
+            .chart()
+            .drawings()
+            .drawings
+            .iter()
+            .find(|drawing| drawing.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        if let Err(error) = template.apply_to(&mut edited) {
+            self.toasts.error(error);
+            return;
+        }
+        self.chart_mut().user_action(|chart| {
+            chart
+                .drawings_mut()
+                .edit_drawing(id, |drawing| *drawing = edited)
+        });
+    }
+
     pub(super) fn open_drawing_properties(&mut self, id: usize) {
         self.drawings
             .properties
@@ -584,6 +742,28 @@ impl Terminal {
         let action = self.drawings.properties.show_and_apply(ctx, chart);
         if !matches!(action, DrawingPropertiesAction::None) {
             self.emit(Action::DrawingProperties(action));
+        }
+    }
+
+    /// Draws the shared "Save template as" form for the drawing snapshot the menu captured.
+    fn show_drawing_template_save(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.drawings.drawing_template_save_pending.clone() else {
+            return;
+        };
+        let prefix = drawing_template_prefix(&pending);
+        let theme = self.theme.clone();
+        let saved = self.drawings.drawing_template_save.show_save_form(
+            ctx,
+            &theme,
+            &mut self.drawings.drawing_templates.templates,
+            |key, _| key.starts_with(&prefix),
+            || Ok(pending.clone()),
+        );
+        if let Some(name) = saved {
+            self.toasts.info(format!("Template \"{name}\" saved"));
+            self.drawings.drawing_template_save_pending = None;
+        } else if !self.drawings.drawing_template_save.save_dialog_open() {
+            self.drawings.drawing_template_save_pending = None;
         }
     }
 
@@ -780,7 +960,7 @@ fn templates_from_settings(
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{SIZE, TestFeed, frame};
+    use super::super::test_support::{SIZE, TestFeed, click, frame};
     use super::*;
     use egui::{Event, pos2};
     use egui_charts::drawings::{ChartPoint, Drawing};
@@ -1159,7 +1339,17 @@ mod tests {
             shown.text_at("More").expect("drawing menu button"),
         );
         let menu = frame(&mut terminal, SIZE, vec![]);
-        for label in ["Bring forward", "Send backward", "Copy", "Clone", "Hide"] {
+        for label in [
+            "Template",
+            "Visual order",
+            "Visibility on intervals",
+            "Object tree",
+            "Copy",
+            "Clone",
+            "Hide",
+            "Remove",
+            "Settings…",
+        ] {
             assert!(menu.text_at(label).is_some(), "missing {label}");
         }
         terminal.chart_mut().drawings_mut().deselect();
@@ -1594,6 +1784,67 @@ mod tests {
             frame(&mut terminal, SIZE, vec![Event::PointerGone]);
             assert_eq!(terminal.build_data_window().close, latest, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn quick_panel_saves_and_lists_a_drawing_template() {
+        let mut terminal = ready();
+        // Close the watchlist, whose own controls share the accessible labels.
+        terminal.run(Action::WidgetBar(WidgetBarAction::Clicked(
+            RightBarIcon::Watchlist,
+        )));
+        let id = terminal
+            .chart_mut()
+            .drawings_mut()
+            .add_synced_drawing(line(0))
+            .unwrap();
+        terminal.chart_mut().drawings_mut().select_drawings([id]);
+        assert_eq!(terminal.chart().drawings().sel_drawing(), Some(id));
+        let _ = frame(&mut terminal, SIZE, vec![]);
+        let shown = frame(&mut terminal, SIZE, vec![]);
+        click(
+            &mut terminal,
+            SIZE,
+            shown.text_at("Templates").expect("templates button"),
+        );
+        let shown = frame(&mut terminal, SIZE, vec![]);
+        click(
+            &mut terminal,
+            SIZE,
+            shown
+                .text_at("Save Drawing Template As...")
+                .expect("save row"),
+        );
+        let _ = frame(&mut terminal, SIZE, vec![]);
+        assert!(terminal.drawings_modal(), "the save form opens");
+        frame(&mut terminal, SIZE, vec![Event::Text("Mine".into())]);
+        let shown = frame(&mut terminal, SIZE, vec![]);
+        click(
+            &mut terminal,
+            SIZE,
+            shown.text_at("Save").expect("save button"),
+        );
+        frame(&mut terminal, SIZE, vec![]);
+        let keys: Vec<_> = terminal
+            .drawings
+            .drawing_templates
+            .templates
+            .entries()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(keys, vec!["Trend Line / Mine".to_owned()]);
+        let shown = frame(&mut terminal, SIZE, vec![]);
+        click(
+            &mut terminal,
+            SIZE,
+            shown.text_at("Templates").expect("templates button"),
+        );
+        let shown = frame(&mut terminal, SIZE, vec![]);
+        assert!(
+            shown.text_at("Mine").is_some(),
+            "the saved template is listed under the quick panel's defaults"
+        );
     }
 
     #[test]

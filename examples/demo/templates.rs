@@ -135,5 +135,9 @@ impl DemoApp {
                 }
             })
             .collect();
+        self.menus
+            .set_drawing_templates(self.drawing_toolbar.state.templates.iter().map(|template| {
+                (template.id.clone(), template.name.clone())
+            }));
     }
 }

@@ -4043,6 +4043,10 @@ impl DemoApp {
                 }
                 return;
             }
+            DrawingContextMenuAction::ObjectTree => {
+                self.open_panel = Some(SidePanel::ObjectTree);
+                return;
+            }
             _ => {}
         }
         // The library selects the right-clicked drawing, so the selected id is

@@ -172,6 +172,7 @@ pub struct ChartMenus {
     trade_profile: Option<TradeProfileMenu>,
     /// Host rows in display order. Empty by default.
     pub host_entries: Vec<HostMenuEntry>,
+    drawing_templates: Vec<(String, String)>,
     context: Option<HostMenuContext>,
     context_pane: Option<crate::widget::PaneId>,
     just_opened: bool,
@@ -221,6 +222,15 @@ impl ChartMenus {
     /// names the menu has no such entry.
     pub fn set_watchlists(&mut self, names: impl IntoIterator<Item = impl Into<String>>) {
         self.chart.watchlists = names.into_iter().map(Into::into).collect();
+    }
+
+    /// Offers these saved drawing templates in the drawing menu's Template submenu, as their
+    /// stored key and display name.
+    pub fn set_drawing_templates(
+        &mut self,
+        templates: impl IntoIterator<Item = (String, String)>,
+    ) {
+        self.drawing_templates = templates.into_iter().collect();
     }
 
     /// While Alt and the command modifier are held, shows a button at the pointer and returns the
@@ -371,6 +381,7 @@ impl ChartMenus {
                 }
                 RightClickTarget::Drawing { drawing_id, pos } => {
                     self.drawing.open_on(ctx, chart, pos, drawing_id);
+                    self.drawing.set_templates(self.drawing_templates.clone());
                 }
                 RightClickTarget::Background { pos, price } => {
                     self.chart.set_indicator_cnt(chart.indicators().count());

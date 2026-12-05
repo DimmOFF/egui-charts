@@ -80,6 +80,8 @@ pub enum DrawingContextMenuAction {
     Clone,
     /// Delete drawing
     Delete,
+    /// Show the drawing in the object tree.
+    ObjectTree,
     /// Open the host's save form for the template of the drawing with this id.
     SaveTemplate(usize),
     /// Reset the selected drawing, or the active tool's next drawing, to its default template.
@@ -111,6 +113,10 @@ pub struct DrawingContextMenu {
     pub current_interval: Option<Timeframe>,
     /// Saved interval filter used to mark matching quick commands.
     pub timeframe_visibility: TimeframeVisibility,
+    /// Saved templates the Template submenu offers, as their stored key and display name.
+    pub templates: Vec<(String, String)>,
+    /// Prefix that keeps the clicked drawing's own templates in the Template submenu.
+    template_prefix: String,
     /// Last action taken
     pub last_action: DrawingContextMenuAction,
     /// Skip close detection on first frame
@@ -137,6 +143,8 @@ impl DrawingContextMenu {
             panes: Vec::new(),
             current_interval: None,
             timeframe_visibility: TimeframeVisibility::all(),
+            templates: Vec::new(),
+            template_prefix: String::new(),
             last_action: DrawingContextMenuAction::None,
             just_opened: false,
         }
@@ -158,6 +166,11 @@ impl DrawingContextMenu {
         self.is_visible = visible;
     }
 
+    /// Offer these saved drawing templates in the Template submenu, as stored key and name.
+    pub fn set_templates(&mut self, templates: Vec<(String, String)>) {
+        self.templates = templates;
+    }
+
     /// Open the menu on drawing `drawing_id` of `chart`, offering an alert when the chart has a
     /// symbol and the drawing has price levels, and the chart's other panes.
     pub(crate) fn open_on(&mut self, ctx: &Context, chart: &Chart, pos: Pos2, drawing_id: usize) {
@@ -169,6 +182,12 @@ impl DrawingContextMenu {
         if let Some(drawing) = drawing {
             self.set_context(drawing.tool_type.as_str(), drawing.locked, drawing.visible);
         }
+        self.template_prefix = drawing.map_or_else(String::new, |drawing| {
+            crate::ui::dialogs::templates::drawing_template_key_prefix(
+                drawing.tool_type,
+                drawing.custom_tool.as_deref(),
+            )
+        });
         self.current_interval = chart.timeframe();
         self.timeframe_visibility = drawing
             .map(|d| d.timeframe_visibility.clone())
@@ -287,61 +306,32 @@ impl DrawingContextMenu {
         });
         alert
             .chain([
-                // Edit section
-                MenuEntry::Item(
-                    MenuItem::new("Edit…", DrawingContextMenuAction::Edit)
-                        .with_icon(&embedded_icons::PENCIL),
-                ),
-                MenuEntry::Separator,
-                // Layer ordering
-                MenuEntry::Item(MenuItem::new(
-                    "Bring to front",
-                    DrawingContextMenuAction::BringToFront,
-                )),
-                MenuEntry::Item(MenuItem::new(
-                    "Bring forward",
-                    DrawingContextMenuAction::BringForward,
-                )),
-                MenuEntry::Item(MenuItem::new(
-                    "Send to back",
-                    DrawingContextMenuAction::SendToBack,
-                )),
-                MenuEntry::Item(MenuItem::new(
-                    "Send backward",
-                    DrawingContextMenuAction::SendBackward,
-                )),
-            ])
-            .chain((!self.panes.is_empty()).then(|| {
                 MenuEntry::Submenu {
-                    label: "Move to".into(),
-                    icon: Some(&embedded_icons::MOVE_PANE),
-                    entries: self
-                        .panes
-                        .iter()
-                        .map(|(pane, title)| {
-                            MenuEntry::Item(MenuItem::new(
-                                title,
-                                DrawingContextMenuAction::MoveTo(*pane),
-                            ))
-                        })
-                        .collect(),
-                }
-            }))
-            .chain(self.position_direction_available().then(|| {
-                let mut item = MenuItem::new(
-                    "Reverse position",
-                    DrawingContextMenuAction::ReversePosition,
-                );
-                item.enabled = !self.is_locked;
-                MenuEntry::Item(item)
-            }))
-            .chain([
-                MenuEntry::Separator,
+                    label: "Template".into(),
+                    icon: Some(&embedded_icons::TEMPLATE),
+                    entries: self.template_items(),
+                },
                 MenuEntry::Submenu {
-                    label: "Intervals visibility".into(),
+                    label: "Visual order".into(),
+                    icon: None,
+                    entries: self.order_items(),
+                },
+                MenuEntry::Submenu {
+                    label: "Visibility on intervals".into(),
                     icon: None,
                     entries: self.interval_items(),
                 },
+                MenuEntry::Separator,
+                MenuEntry::Item(
+                    MenuItem::new("Object tree", DrawingContextMenuAction::ObjectTree)
+                        .with_icon(&embedded_icons::OBJECT_TREE),
+                ),
+                MenuEntry::Item(MenuItem::new("Clone", DrawingContextMenuAction::Clone)),
+                MenuEntry::Item(
+                    MenuItem::new("Copy", DrawingContextMenuAction::Copy)
+                        .with_shortcut(shortcuts.shortcut(KeyboardAction::CopyDrawing)),
+                ),
+                MenuEntry::Separator,
                 // State toggles
                 MenuEntry::Item(
                     MenuItem::new(
@@ -366,21 +356,99 @@ impl DrawingContextMenu {
                     }),
                 ),
                 MenuEntry::Separator,
+                // Remove (potentially destructive)
                 MenuEntry::Item(
-                    MenuItem::new("Copy", DrawingContextMenuAction::Copy)
-                        .with_shortcut(shortcuts.shortcut(KeyboardAction::CopyDrawing)),
-                ),
-                MenuEntry::Item(MenuItem::new("Clone", DrawingContextMenuAction::Clone)),
-                MenuEntry::Separator,
-                // Delete (last item, potentially destructive)
-                MenuEntry::Item(
-                    MenuItem::new("Delete", DrawingContextMenuAction::Delete)
+                    MenuItem::new("Remove", DrawingContextMenuAction::Delete)
                         .with_icon(&embedded_icons::TRASH)
                         .with_shortcut(shortcuts.shortcut(KeyboardAction::DeleteSelectedDrawing))
                         .danger(),
                 ),
+                MenuEntry::Separator,
+                MenuEntry::Item(
+                    MenuItem::new("Settings…", DrawingContextMenuAction::Edit)
+                        .with_icon(&embedded_icons::PENCIL),
+                ),
             ])
             .collect()
+    }
+
+    /// The Template submenu: defaults, saving this drawing's settings, and applying a saved one.
+    fn template_items(&self) -> Vec<MenuEntry<DrawingContextMenuAction>> {
+        let mut entries = vec![
+            MenuEntry::Item(MenuItem::new(
+                "Apply Default Template",
+                DrawingContextMenuAction::ApplyDefaultTemplate,
+            )),
+        ];
+        if let Some(id) = self.drawing_id {
+            entries.push(MenuEntry::Item(MenuItem::new(
+                "Save Drawing Template As…",
+                DrawingContextMenuAction::SaveTemplate(id),
+            )));
+        }
+        let saved: Vec<_> = self
+            .templates
+            .iter()
+            .filter(|(key, _)| key.starts_with(&self.template_prefix))
+            .map(|(key, name)| {
+                MenuEntry::Item(MenuItem::new(
+                    name.clone(),
+                    DrawingContextMenuAction::ApplyTemplate(key.clone()),
+                ))
+            })
+            .collect();
+        if !saved.is_empty() {
+            entries.push(MenuEntry::Separator);
+            entries.extend(saved);
+        }
+        entries
+    }
+
+    /// The Visual order submenu: layering, pane and position order.
+    fn order_items(&self) -> Vec<MenuEntry<DrawingContextMenuAction>> {
+        let mut entries = vec![
+            MenuEntry::Item(MenuItem::new(
+                "Bring to front",
+                DrawingContextMenuAction::BringToFront,
+            )),
+            MenuEntry::Item(MenuItem::new(
+                "Bring forward",
+                DrawingContextMenuAction::BringForward,
+            )),
+            MenuEntry::Item(MenuItem::new(
+                "Send to back",
+                DrawingContextMenuAction::SendToBack,
+            )),
+            MenuEntry::Item(MenuItem::new(
+                "Send backward",
+                DrawingContextMenuAction::SendBackward,
+            )),
+        ];
+        if !self.panes.is_empty() {
+            entries.push(MenuEntry::Submenu {
+                label: "Move to".into(),
+                icon: Some(&embedded_icons::MOVE_PANE),
+                entries: self
+                    .panes
+                    .iter()
+                    .map(|(pane, title)| {
+                        MenuEntry::Item(MenuItem::new(
+                            title,
+                            DrawingContextMenuAction::MoveTo(*pane),
+                        ))
+                    })
+                    .collect(),
+            });
+        }
+        if self.position_direction_available() {
+            let mut item = MenuItem::new(
+                "Reverse position",
+                DrawingContextMenuAction::ReversePosition,
+            );
+            item.enabled = !self.is_locked;
+            entries.push(MenuEntry::Item(item));
+        }
+        entries
     }
 
     /// Show the context menu
@@ -550,7 +618,7 @@ mod tests {
             });
             frame(&mut chart, &mut mounted, vec![]);
             let shapes = frame(&mut chart, &mut mounted, vec![]);
-            let pos = text_position(&shapes, "Intervals visibility");
+            let pos = text_position(&shapes, "Visibility on intervals");
             frame(
                 &mut chart,
                 &mut mounted,
@@ -676,5 +744,51 @@ mod tests {
             assert!(manager.redo());
             assert_eq!(manager.drawings[0].timeframe_visibility, filter);
         }
+    }
+
+    #[test]
+    fn template_submenu_offers_only_the_drawings_own_templates() {
+        let mut menu = DrawingContextMenu::new();
+        let ctx = Context::default();
+        let mut chart = Chart::new(crate::model::BarData::default());
+        let mut drawing = Drawing::new(7, DrawingToolType::TrendLine);
+        drawing.completed = true;
+        chart.drawings_mut().drawings.push(drawing);
+        menu.open_on(&ctx, &chart, Pos2::ZERO, 7);
+        menu.set_templates(vec![
+            ("Trend Line / Mine".into(), "Mine".into()),
+            ("Rect / Other".into(), "Other".into()),
+        ]);
+        let entries = menu.build_menu_items(&ctx, &crate::widget::ShortcutMap::default());
+        let Some(MenuEntry::Submenu {
+            entries: template_entries,
+            ..
+        }) = entries.iter().find(
+            |entry| matches!(entry, MenuEntry::Submenu { label, .. } if label.as_str() == "Template"),
+        ) else {
+            panic!("missing Template submenu");
+        };
+        let labels: Vec<_> = template_entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item) => Some(item.label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&"Apply Default Template"));
+        assert!(labels.contains(&"Save Drawing Template As…"));
+        assert!(
+            labels.contains(&"Mine"),
+            "{labels:?} prefix={:?}",
+            menu.template_prefix
+        );
+        assert!(!labels.contains(&"Other"));
+        assert!(
+            entries
+                .iter()
+                .any(|entry| matches!(entry, MenuEntry::Item(item)
+                    if item.label == "Object tree")),
+            "the drawing menu lists the object tree"
+        );
     }
 }

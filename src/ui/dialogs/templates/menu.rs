@@ -92,6 +92,34 @@ impl TemplateMenu {
         self.save_name.is_some()
     }
 
+    /// Open the "Save template as" form with an empty name, without the menu button.
+    pub fn open_save(&mut self) {
+        self.open = false;
+        self.save_name = Some(String::new());
+    }
+
+    /// Draw the "Save template as" form if it is open; returns the name saved.
+    ///
+    /// `visible` filters the names offered to replace, as the menu's list does, and `current`
+    /// produces the value to save.
+    pub fn show_save_form<T, F, C>(
+        &mut self,
+        ctx: &Context,
+        theme: &Theme,
+        templates: &mut TemplateStore<T>,
+        visible: F,
+        current: C,
+    ) -> Option<String>
+    where
+        T: Clone + Serialize + DeserializeOwned,
+        F: Fn(&str, &T) -> bool,
+        C: FnOnce() -> Result<T, String>,
+    {
+        let saved = self.draw_save_dialog(ctx, theme, templates, &visible, current)?;
+        self.name = saved.clone();
+        Some(saved)
+    }
+
     /// Draw the footer button and, when open, its menu and save form.
     ///
     /// `visible` filters the templates offered, as drawing tools show only their own.
@@ -118,8 +146,7 @@ impl TemplateMenu {
         if self.open {
             outcome = self.draw_menu(ui, theme, templates, leading, &visible, &button);
         }
-        if let Some(name) = self.draw_save_dialog(ui.ctx(), theme, templates, &visible, current) {
-            self.name = name.clone();
+        if let Some(name) = self.show_save_form(ui.ctx(), theme, templates, &visible, current) {
             outcome.save = Some(name);
         }
         outcome

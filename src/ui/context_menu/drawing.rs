@@ -80,8 +80,8 @@ pub enum DrawingContextMenuAction {
     Clone,
     /// Delete drawing
     Delete,
-    /// Open the host's save form for the selected drawing's template.
-    SaveTemplate,
+    /// Open the host's save form for the template of the drawing with this id.
+    SaveTemplate(usize),
     /// Reset the selected drawing, or the active tool's next drawing, to its default template.
     ApplyDefaultTemplate,
     /// Apply the saved drawing template stored under this key.

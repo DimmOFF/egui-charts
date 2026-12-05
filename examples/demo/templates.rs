@@ -86,6 +86,25 @@ impl DemoApp {
         if let Some(drawing) = self.drawing_templates.show(ctx, "Drawing templates") {
             self.load_drawing_template(drawing);
         }
+        // The quick panel's "Save Drawing Template As..." opens the same form as the settings
+        // dialogs, saving into the drawing templates' shared store.
+        if let Some(pending) = self.drawing_template_save_pending.clone() {
+            let prefix = drawing_template_prefix(&pending);
+            let theme = self.theme.clone();
+            let saved = self.drawing_template_save.show_save_form(
+                ctx,
+                &theme,
+                &mut self.drawing_templates.templates,
+                |key, _| key.starts_with(&prefix),
+                || Ok(pending.clone()),
+            );
+            if let Some(name) = saved {
+                self.notify(format!("Template \"{name}\" saved"));
+                self.drawing_template_save_pending = None;
+            } else if !self.drawing_template_save.save_dialog_open() {
+                self.drawing_template_save_pending = None;
+            }
+        }
         self.top_toolbar.indicator_templates = self
             .study_templates
             .templates

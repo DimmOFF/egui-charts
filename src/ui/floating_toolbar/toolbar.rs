@@ -265,6 +265,15 @@ impl FloatingSelectionToolbar {
                 color: drawing.fill_color32().unwrap_or(Color32::TRANSPARENT),
             });
         }
+        // A line's text keeps its own colour: the quick panel offers it beside the line's.
+        if !drawing.tool_type.is_text_annotation()
+            && let Some([r, g, b, a]) = drawing.text_color
+        {
+            self.color_slots.push(ColorSlot {
+                label: "Text color",
+                color: Color32::from_rgba_unmultiplied(r, g, b, a),
+            });
+        }
         self.width = drawing
             .tool_type
             .supports_line_width()
@@ -282,9 +291,16 @@ impl FloatingSelectionToolbar {
         match action {
             FloatingToolbarAction::ChangeColor(slot, color) => {
                 let down = ui.input(|i| i.pointer.any_down());
+                let text = slot > 0
+                    && self
+                        .color_slots
+                        .get(slot)
+                        .is_some_and(|slot| slot.label == "Text color");
                 chart.user_action(|chart| {
                     let edit = |drawing: &mut crate::drawings::Drawing| {
-                        if slot == 0 {
+                        if text {
+                            drawing.text_color = Some(color.to_srgba_unmultiplied());
+                        } else if slot == 0 {
                             drawing.recolor(color.to_srgba_unmultiplied());
                         } else {
                             drawing.fill_color = Some(color.to_srgba_unmultiplied());
@@ -405,8 +421,11 @@ impl FloatingSelectionToolbar {
                                         let picker = &mut self.pickers[idx];
                                         picker.sel_color = slot.color;
                                         let custom = picker.custom_mode;
+                                        let text = slot.label == "Text color";
                                         let picked =
                                             ColorPicker::new(picker, ("selection_color", idx))
+                                                .well_size(ButtonSize::SM.pixels())
+                                                .icon(text.then_some(&icons::TEXT))
                                                 .show(ui);
                                         picked
                                             .response
@@ -578,6 +597,7 @@ impl FloatingSelectionToolbar {
             .show(|ui| {
                 ui.set_width(width);
                 if !self.minimal
+                    && let Some((_, id)) = &self.selected
                     && TemplateMenu::row(
                         ui,
                         &theme,
@@ -589,7 +609,7 @@ impl FloatingSelectionToolbar {
                 {
                     self.templates_open = false;
                     *action = Some(FloatingToolbarAction::DrawingMenu(
-                        DrawingContextMenuAction::SaveTemplate,
+                        DrawingContextMenuAction::SaveTemplate(*id),
                     ));
                 }
                 if TemplateMenu::row(
@@ -912,6 +932,53 @@ mod tests {
         assert_eq!((label.color, label.border_color), (green, Some(green)));
     }
 
+    /// A line's text colour slot recolours the text alone, leaving the line's own colour.
+    #[test]
+    fn a_text_colour_slot_recolours_the_text_alone() {
+        use crate::drawings::{Drawing, DrawingToolType};
+        use crate::ui_kit::color_picker::{MAIN_COLORS, tests::click};
+        let swatch = MAIN_COLORS[3];
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let mut chart = Chart::new(crate::model::BarData::new());
+        let mut line = Drawing::new(7, DrawingToolType::TrendLine);
+        line.completed = true;
+        line.points = vec![Pos2::new(100.0, 100.0)];
+        chart.drawings_mut().drawings = vec![line];
+        chart.drawings_mut().select(7);
+        let mut toolbar = FloatingSelectionToolbar::new();
+        let mut frame = |toolbar: &mut FloatingSelectionToolbar, events| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    toolbar.show_and_apply(ui, &mut chart);
+                },
+            );
+            let well = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == swatch => Some(r.rect.center()),
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            well
+        };
+        frame(&mut toolbar, vec![]);
+        assert_eq!(
+            toolbar.color_slots.get(1).map(|slot| slot.label),
+            Some("Text color")
+        );
+        toolbar.pickers[1].is_open = true;
+        frame(&mut toolbar, vec![]);
+        let pos = frame(&mut toolbar, vec![]).expect("the palette shows the swatch");
+        frame(&mut toolbar, click(pos));
+        let line = &chart.drawings().drawings[0];
+        assert_eq!(line.text_color, Some(swatch.to_srgba_unmultiplied()));
+        assert_ne!(line.color, swatch.to_srgba_unmultiplied());
+    }
+
     /// A colour picked for a selected drawing is what its tool draws with next, as the drawing
     /// toolbar's pick is, so the next drawing of the tool keeps the choice.
     #[test]
@@ -1204,6 +1271,75 @@ mod tests {
         assert!(
             !shown.iter().any(|text| text == "No saved templates"),
             "{shown:?}"
+        );
+    }
+
+    /// Clicking the save row reports the save action, so the host can open its save form.
+    #[test]
+    fn clicking_the_save_template_row_reports_the_save_action() {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut chart = Chart::new(crate::model::BarData::new());
+        let mut drawing = crate::drawings::Drawing::new(7, DrawingToolType::TrendLine);
+        drawing.completed = true;
+        drawing.points = vec![Pos2::new(100.0, 100.0)];
+        chart.drawings_mut().drawings.push(drawing);
+        chart.drawings_mut().select(7);
+        let mut toolbar = FloatingSelectionToolbar::new();
+        ctx.run_ui(raw.clone(), |ui| {
+            toolbar.show_and_apply(ui, &mut chart);
+        })
+        .drop_without_applying_deltas();
+        let mut row = None;
+        for _ in 0..3 {
+            toolbar.templates_open = true;
+            let output = ctx.run_ui(raw.clone(), |ui| {
+                toolbar.show_and_apply(ui, &mut chart);
+            });
+            row = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Save Drawing Template As..." => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+        }
+        let pos = row.expect("the save row is painted").center();
+        toolbar.templates_open = true;
+        let events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let mut action = None;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..raw.clone()
+            },
+            |ui| action = toolbar.show_and_apply(ui, &mut chart),
+        );
+        output.drop_without_applying_deltas();
+        assert!(
+            matches!(
+                action,
+                Some(DrawingContextMenuAction::SaveTemplate(7))
+            ),
+            "{action:?}"
         );
     }
 

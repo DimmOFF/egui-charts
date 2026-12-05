@@ -4,6 +4,7 @@
 //! opacity slider. The "+" cell opens the custom colour window, which edits a hex value on a
 //! saturation/value square and a hue bar, and adds the colour to the saved palette.
 
+use crate::icons::Icon;
 use crate::localization as l10n;
 use crate::theme::ThemeExt;
 use crate::tokens::DESIGN_TOKENS;
@@ -280,6 +281,8 @@ pub struct ColorPicker<'a> {
     config: ColorPickerConfig,
     state: &'a mut ColorPickerState,
     id: Id,
+    well_size: Option<f32>,
+    icon: Option<&'static Icon>,
 }
 
 impl<'a> ColorPicker<'a> {
@@ -292,7 +295,23 @@ impl<'a> ColorPicker<'a> {
             config: ColorPickerConfig::default(),
             state,
             id: Id::unique(id_src),
+            well_size: None,
+            icon: None,
         }
+    }
+
+    /// Draw the well at `size` square instead of the theme's default.
+    #[must_use]
+    pub fn well_size(mut self, size: f32) -> Self {
+        self.well_size = Some(size);
+        self
+    }
+
+    /// Draw `icon` in place of the colour swatch, keeping the colour as an underline.
+    #[must_use]
+    pub fn icon(mut self, icon: Option<&'static Icon>) -> Self {
+        self.icon = icon;
+        self
     }
 
     /// Use the supplied display and layout options.
@@ -356,10 +375,8 @@ impl<'a> ColorPicker<'a> {
         let bg_color = visuals.faint_bg_color;
 
         let btn_size = Vec2::splat(
-            ui.spacing()
-                .interact_size
-                .y
-                .max(DESIGN_TOKENS.sizing.button_md),
+            self.well_size
+                .unwrap_or_else(|| ui.spacing().interact_size.y.max(DESIGN_TOKENS.sizing.button_md)),
         );
         let (btn_rect, mut btn_res) = ui.allocate_exact_size(btn_size, Sense::click());
         let translated_label = l10n::text(ui.ctx(), hex(rgba));
@@ -367,17 +384,42 @@ impl<'a> ColorPicker<'a> {
             WidgetInfo::labeled(Role::ColorWell, ui.is_enabled(), &translated_label)
         });
 
-        // The well's backing, with a checkerboard under a translucent colour so its opacity
-        // reads instead of blending into a flat panel.
-        ui.painter()
-            .rect_filled(btn_rect, ui.active_theme().radius.md, bg_color);
-        if self.state.sel_color.a() < 255 {
-            paint_checkerboard(ui.painter(), btn_rect.shrink(4.0), 2.0);
-        }
+        if let Some(icon) = self.icon {
+            let theme = ui.active_theme();
+            let bg = if btn_res.hovered() || self.state.is_open {
+                theme.ui.btn_bg_hover
+            } else {
+                theme.ui.panel_bg_floating
+            };
+            ui.painter().rect_filled(btn_rect, theme.radius.md, bg);
+            let tint = ui.style().interact(&btn_res).fg_stroke.color;
+            let icon_size = Vec2::splat(DESIGN_TOKENS.sizing.icon_sm);
+            icon.as_image_tinted(icon_size, tint).paint_at(
+                ui,
+                Rect::from_center_size(btn_rect.center() - Vec2::new(0.0, 2.0), icon_size),
+            );
+            let half = (btn_rect.width() - 10.0).max(0.0) * 0.5;
+            let y = btn_rect.bottom() - 5.0;
+            ui.painter().line_segment(
+                [
+                    Pos2::new(btn_rect.center().x - half, y),
+                    Pos2::new(btn_rect.center().x + half, y),
+                ],
+                Stroke::new(2.0, self.state.sel_color),
+            );
+        } else {
+            // The well's backing, with a checkerboard under a translucent colour so its opacity
+            // reads instead of blending into a flat panel.
+            ui.painter()
+                .rect_filled(btn_rect, ui.active_theme().radius.md, bg_color);
+            if self.state.sel_color.a() < 255 {
+                paint_checkerboard(ui.painter(), btn_rect.shrink(4.0), 2.0);
+            }
 
-        // Keep the surface border separate from the colour, including white and black.
-        ui.painter()
-            .rect_filled(btn_rect.shrink(4.0), 2.0, self.state.sel_color);
+            // Keep the surface border separate from the colour, including white and black.
+            ui.painter()
+                .rect_filled(btn_rect.shrink(4.0), 2.0, self.state.sel_color);
+        }
 
         // The inset leaves the control border visible beside any swatch colour.
         let border_color = if self.state.is_open {

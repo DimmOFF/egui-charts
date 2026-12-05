@@ -187,11 +187,11 @@ pub static DESIGN_TOKENS: DesignTokens = DesignTokens {
             button_size: 24.0,
             color_size: 20.0,
             separator_width: 8.0,
-            drag_handle_height: 20.0,
+            drag_handle_height: 24.0,
             height: 32.0,
             dot_size: 1.5,
             dot_spacing: 4.0,
-            separator_height: 16.0,
+            separator_height: 24.0,
         },
         command_palette: CommandPaletteSizingTokens {
             width: 500.0,

@@ -349,10 +349,10 @@ impl DrawingPropertiesDialog {
 
     fn template_menu(&mut self, ui: &mut Ui) {
         let theme = ui.active_theme();
-        let leading = [
-            TemplateMenuLeading::new(l10n::text(ui.ctx(), "Save as default for this tool")),
-            TemplateMenuLeading::new(l10n::text(ui.ctx(), "Reset to defaults")),
-        ];
+        let leading = [TemplateMenuLeading::new(l10n::text(
+            ui.ctx(),
+            "Reset to defaults",
+        ))];
         let props = &self.props;
         let visible = |_: &str, template: &DrawingTemplate| {
             props.tool_settings.as_ref().is_some_and(|current| {
@@ -373,8 +373,7 @@ impl DrawingPropertiesDialog {
             current,
         );
         match outcome.leading {
-            Some(0) => self.props.save_as_default = true,
-            Some(1) => {
+            Some(0) => {
                 self.template_menu.set_name("");
                 if let Some(template) = self.default_template.clone() {
                     self.load_template(template);
@@ -1094,19 +1093,8 @@ mod tests {
         click(&mut dialog, &mut chart, &ctx, "Reset to defaults");
         assert_eq!(chart.drawings().drawings[0].stroke_width, 2.0);
         dialog.props.line_width = 4.0;
-        open_menu(&mut dialog, &mut chart, &ctx);
-        click(
-            &mut dialog,
-            &mut chart,
-            &ctx,
-            "Save as default for this tool",
-        );
-        assert_eq!(
-            chart.drawings().tool_defaults[&Tool::TrendLine]
-                .settings
-                .stroke_width,
-            4.0
-        );
+        // The row is gone; the dialog still saves the current settings as the tool's default.
+        dialog.props.save_as_default = true;
         click(&mut dialog, &mut chart, &ctx, "Ok");
         assert_eq!(
             chart.drawings().tool_defaults[&Tool::TrendLine]

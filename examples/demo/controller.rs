@@ -48,7 +48,7 @@ mod templates;
 use egui_charts::services::StoreKind;
 use egui_charts::studies::StudyTemplateSet;
 use egui_charts::ui::dialogs::templates::{
-    DrawingTemplate, TemplateDialog, drawing_template_prefix,
+    DrawingTemplate, TemplateDialog, TemplateMenu, drawing_template_prefix,
 };
 #[path = "feeds.rs"]
 mod feeds;
@@ -437,6 +437,10 @@ pub struct DemoApp {
     grid_edits: u64,
     study_templates: TemplateDialog<StudyTemplateSet>,
     drawing_templates: TemplateDialog<DrawingTemplate>,
+    /// The shared "Save template as" form opened from the quick panel.
+    drawing_template_save: TemplateMenu,
+    /// Snapshot to save, taken when the quick panel asks for it.
+    drawing_template_save_pending: Option<DrawingTemplate>,
     quick_search: egui_charts::ui_kit::command_palette::CommandPaletteHandler,
     sample_scene: Option<commands::SampleScene>,
     sample_study: study_editor::SampleStudyEditor,
@@ -747,6 +751,8 @@ impl DemoApp {
             grid_edits: 0,
             study_templates: TemplateDialog::new(StoreKind::StudyTemplates),
             drawing_templates: TemplateDialog::new(StoreKind::DrawingTemplates),
+            drawing_template_save: TemplateMenu::default(),
+            drawing_template_save_pending: None,
             // Filled from the chart's bindings each time it opens.
             quick_search: egui_charts::ui_kit::command_palette::CommandPaletteHandler::new(
                 Vec::new(),
@@ -3974,11 +3980,19 @@ impl DemoApp {
         action: DrawingContextMenuAction,
     ) {
         match &action {
-            DrawingContextMenuAction::SaveTemplate => {
-                if let Some(template) = self.current_drawing_template() {
-                    self.drawing_templates
+            DrawingContextMenuAction::SaveTemplate(id) => {
+                if let Some(drawing) = self
+                    .chart
+                    .drawings()
+                    .drawings
+                    .iter()
+                    .find(|drawing| drawing.id == *id)
+                {
+                    let template = DrawingTemplate::from_drawing(drawing);
+                    self.drawing_template_save
                         .set_key_prefix(drawing_template_prefix(&template));
-                    self.drawing_templates.open(template);
+                    self.drawing_template_save.open_save();
+                    self.drawing_template_save_pending = Some(template);
                 }
                 return;
             }
@@ -4219,6 +4233,7 @@ impl DemoApp {
             || self.alert_dialog.is_open
             || self.study_templates.is_open
             || self.drawing_templates.is_open
+            || self.drawing_template_save.save_dialog_open()
             || self.indicator_settings.is_open()
             || self.interval_entry.is_some()
             || self.open_layout
@@ -6820,6 +6835,91 @@ mod tests {
         );
     }
 
+    /// The quick panel's save row opens the same "Save template as" form as the settings dialogs
+    /// and stores the named snapshot in the drawing templates' shared store.
+    #[test]
+    fn the_quick_panel_save_row_opens_the_shared_save_form() {
+        use egui_charts::drawings::{Drawing, DrawingToolType};
+        let ctx = egui::Context::default();
+        let mut app = DemoApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let mut drawing = Drawing::new(17, DrawingToolType::TrendLine);
+        drawing.completed = true;
+        drawing.stroke_width = 4.0;
+        app.chart.drawings_mut().drawings.push(drawing);
+        app.handle_drawing_context(&ctx, DrawingContextMenuAction::SaveTemplate(17));
+        assert!(app.drawing_template_save.save_dialog_open());
+        let key = format!(
+            "{}Quick line",
+            drawing_template_prefix(&app.drawing_template_save_pending.clone().unwrap())
+        );
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let frame = |app: &mut DemoApp, events: Vec<egui::Event>| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.show_templates(ui.ctx()),
+            );
+            let texts: Vec<(String, egui::Rect)> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        egui::Rect::from_min_size(text.pos, text.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            texts
+        };
+        // The modal needs a frame to learn the window size before its content is painted.
+        frame(&mut app, vec![]);
+        let texts = frame(&mut app, vec![]);
+        assert!(
+            texts.iter().any(|(text, _)| text == "Save template as"),
+            "{texts:?}"
+        );
+        frame(&mut app, vec![egui::Event::Text("Quick line".into())]);
+        let pos = frame(&mut app, vec![])
+            .iter()
+            .find(|(text, _)| text == "Save")
+            .map(|(_, rect)| rect.center())
+            .expect("the form's Save button");
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        frame(
+            &mut app,
+            vec![
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            app.drawing_templates.templates.entries().contains_key(&key),
+            "{:?}",
+            app.drawing_templates
+                .templates
+                .entries()
+                .keys()
+                .collect::<Vec<_>>()
+        );
+        assert!(!app.drawing_template_save.save_dialog_open());
+        assert!(app.drawing_template_save_pending.is_none());
+    }
+
     /// Native clipboard events paste the selected drawings without a session cache,
     /// and the pasted group is one undoable addition.
     #[test]
@@ -9018,22 +9118,8 @@ mod tests {
         app.chart.drawings_mut().drawings[0].visible = false;
         app.open_drawing_props_for(7);
         app.drawing_props.props.line_width = 4.0;
-        let texts = frame(&mut app, &ctx, vec![]);
-        let menu = texts
-            .iter()
-            .find(|(text, _)| text == "Template")
-            .unwrap()
-            .1
-            .center();
-        click(&mut app, &ctx, menu);
-        let texts = frame(&mut app, &ctx, vec![]);
-        let save = texts
-            .iter()
-            .find(|(text, _)| text == "Save as default for this tool")
-            .unwrap()
-            .1
-            .center();
-        click(&mut app, &ctx, save);
+        // The footer row is gone; the dialog still saves its settings as the tool's default.
+        app.drawing_props.props.save_as_default = true;
         enter(&mut app, &ctx);
         app.chart.drawings_mut().start_drawing_with_coords(
             Tool::TrendLine,

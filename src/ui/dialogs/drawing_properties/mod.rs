@@ -323,22 +323,7 @@ mod tests {
         chart.drawings_mut().drawings[0].visible = false;
         dialog.open_for_chart(&chart, DrawingId(7));
         dialog.props.line_width = 4.0;
-        let texts = frame(&mut dialog, &mut chart, &ctx, vec![]);
-        let menu = texts
-            .iter()
-            .find(|(text, _)| text == "Template")
-            .unwrap()
-            .1
-            .center();
-        click(&mut dialog, &mut chart, &ctx, menu);
-        let texts = frame(&mut dialog, &mut chart, &ctx, vec![]);
-        let save = texts
-            .iter()
-            .find(|(text, _)| text == "Save as default for this tool")
-            .unwrap()
-            .1
-            .center();
-        click(&mut dialog, &mut chart, &ctx, save);
+        dialog.props.save_as_default = true;
         enter(&mut dialog, &mut chart, &ctx);
         chart.drawings_mut().start_drawing_with_coords(
             Tool::TrendLine,

@@ -5,7 +5,7 @@ use super::layout::{Region, panel_frame};
 use super::{Action, Terminal};
 use egui_charts::config::{CrosshairMode, CrosshairStyle};
 use egui_charts::drawings::{DrawingTemplate, DrawingToolType};
-use egui_charts::services::{StoreKind, UserSettings};
+use egui_charts::services::UserSettings;
 use egui_charts::ui::Control;
 use egui_charts::ui::context_menu::{ChartContextAction, ContextMenuAction};
 use egui_charts::ui::dialogs::{
@@ -13,7 +13,7 @@ use egui_charts::ui::dialogs::{
     LocalCopiesDialog, StudyContextMenuAction,
 };
 use egui_charts::ui::dialogs::templates::{
-    TemplateDialog, TemplateMenu, drawing_template_key_prefix, drawing_template_prefix,
+    TemplateMenu, drawing_template_key_prefix, drawing_template_prefix,
 };
 use egui_charts::ui::drawing_toolbar::categories::cursors::CursorType;
 use egui_charts::ui::drawing_toolbar::{
@@ -54,8 +54,6 @@ pub(super) struct State {
     properties: DrawingPropertiesDialog,
     /// The copies of the active chart's drawings that the user kept in a conflict.
     local_copies: LocalCopiesDialog,
-    /// The saved drawing templates, shared by the quick panel and the drawing menu.
-    drawing_templates: TemplateDialog<DrawingTemplate>,
     /// The "Save template as" form the quick panel and the menu open.
     drawing_template_save: TemplateMenu,
     /// The drawing snapshot waiting for a name in the save form.
@@ -77,7 +75,6 @@ impl Default for State {
             object_tree: ObjectTreePanel::default(),
             properties: DrawingPropertiesDialog::default(),
             local_copies: LocalCopiesDialog::default(),
-            drawing_templates: TemplateDialog::new(StoreKind::DrawingTemplates),
             drawing_template_save: TemplateMenu::default(),
             drawing_template_save_pending: None,
             data_window_folded: false,
@@ -101,10 +98,7 @@ impl Terminal {
             self.drawings.toolbar.set_control_visible(control, false);
         }
         if let Some(storage) = self.services.storage.clone() {
-            self.drawings
-                .drawing_templates
-                .templates
-                .set_storage(storage);
+            self.drawings.properties.templates.set_storage(storage);
         }
     }
 
@@ -124,10 +118,10 @@ impl Terminal {
             self.chart_mut()
                 .user_action(|chart| chart.drawings_mut().end_drag_handle());
         }
-        self.drawings.drawing_templates.templates.poll(ctx);
+        self.drawings.properties.templates.poll(ctx);
         let templates: Vec<(String, String)> = self
             .drawings
-            .drawing_templates
+            .properties
             .templates
             .entries()
             .iter()
@@ -607,7 +601,7 @@ impl Terminal {
             DrawingContextMenuAction::ApplyTemplate(key) => {
                 let template = self
                     .drawings
-                    .drawing_templates
+                    .properties
                     .templates
                     .entries()
                     .get(key)
@@ -625,7 +619,7 @@ impl Terminal {
                 return;
             }
             DrawingContextMenuAction::DeleteTemplate(key) => {
-                if let Err(error) = self.drawings.drawing_templates.templates.delete(key) {
+                if let Err(error) = self.drawings.properties.templates.delete(key) {
                     self.toasts.error(error);
                 }
                 return;
@@ -755,7 +749,7 @@ impl Terminal {
         let saved = self.drawings.drawing_template_save.show_save_form(
             ctx,
             &theme,
-            &mut self.drawings.drawing_templates.templates,
+            &mut self.drawings.properties.templates,
             |key, _| key.starts_with(&prefix),
             || Ok(pending.clone()),
         );
@@ -1827,7 +1821,7 @@ mod tests {
         frame(&mut terminal, SIZE, vec![]);
         let keys: Vec<_> = terminal
             .drawings
-            .drawing_templates
+            .properties
             .templates
             .entries()
             .keys()

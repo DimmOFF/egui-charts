@@ -436,7 +436,6 @@ pub struct DemoApp {
     /// Changes of the chart arrangement, which autosave counts with the charts' edits.
     grid_edits: u64,
     study_templates: TemplateDialog<StudyTemplateSet>,
-    drawing_templates: TemplateDialog<DrawingTemplate>,
     /// The shared "Save template as" form opened from the quick panel.
     drawing_template_save: TemplateMenu,
     /// Snapshot to save, taken when the quick panel asks for it.
@@ -750,7 +749,6 @@ impl DemoApp {
             workspace_recovery: storage::WorkspaceRecovery::default(),
             grid_edits: 0,
             study_templates: TemplateDialog::new(StoreKind::StudyTemplates),
-            drawing_templates: TemplateDialog::new(StoreKind::DrawingTemplates),
             drawing_template_save: TemplateMenu::default(),
             drawing_template_save_pending: None,
             // Filled from the chart's bindings each time it opens.
@@ -927,9 +925,6 @@ impl DemoApp {
             .templates
             .set_storage(app.storage.clone());
         app.apply_formatting();
-        app.drawing_templates
-            .templates
-            .set_storage(app.storage.clone());
         app.drawing_props.templates.set_storage(app.storage.clone());
         let search: Arc<dyn egui_charts::services::SymbolSearch> =
             Arc::new(feeds::search_catalog(&mut app.symbol_search));
@@ -2525,12 +2520,10 @@ impl DemoApp {
         // or surface a notice are handled first, before the `dm` borrow.
         match action {
             DrawingToolbarAction::ManageTemplates => {
-                if let Some(template) = self.current_drawing_template() {
-                    self.drawing_templates
-                        .set_key_prefix(drawing_template_prefix(&template));
-                    self.drawing_templates.open(template);
-                } else {
-                    self.drawing_templates.open_catalog();
+                // Templates live in the drawing settings dialog's Template menu.
+                match self.chart.drawings().sel_drawing() {
+                    Some(id) => self.open_drawing_props_for(id),
+                    None => self.notify("Select a drawing first"),
                 }
                 return;
             }
@@ -2540,14 +2533,14 @@ impl DemoApp {
                     return;
                 };
                 let key = format!("{}{name}", drawing_template_prefix(&template));
-                if let Err(error) = self.drawing_templates.templates.save(&key, template) {
+                if let Err(error) = self.drawing_props.templates.save(&key, template) {
                     self.notify(error);
                 }
                 return;
             }
             DrawingToolbarAction::LoadTemplate { template_id } => {
                 if let Some(template) = self
-                    .drawing_templates
+                    .drawing_props
                     .templates
                     .entries()
                     .get(&template_id)
@@ -4018,7 +4011,7 @@ impl DemoApp {
             }
             DrawingContextMenuAction::ApplyTemplate(key) => {
                 if let Some(template) = self
-                    .drawing_templates
+                    .drawing_props
                     .templates
                     .entries()
                     .get(key)
@@ -4038,7 +4031,7 @@ impl DemoApp {
                 return;
             }
             DrawingContextMenuAction::DeleteTemplate(key) => {
-                if let Err(error) = self.drawing_templates.templates.delete(key) {
+                if let Err(error) = self.drawing_props.templates.delete(key) {
                     self.notify(error);
                 }
                 return;
@@ -4236,7 +4229,6 @@ impl DemoApp {
             || self.export_dialog.is_open()
             || self.alert_dialog.is_open
             || self.study_templates.is_open
-            || self.drawing_templates.is_open
             || self.drawing_template_save.save_dialog_open()
             || self.indicator_settings.is_open()
             || self.interval_entry.is_some()
@@ -6737,7 +6729,7 @@ mod tests {
             app.toasts.toasts().last().unwrap().message,
             "Select a drawing first"
         );
-        assert!(app.drawing_templates.templates.entries().is_empty());
+        assert!(app.drawing_props.templates.entries().is_empty());
         let mean = app
             .chart
             .add_indicator(Box::new(egui_charts::studies::SMA::new(7)));
@@ -6768,10 +6760,8 @@ mod tests {
             .unwrap();
         let trend = app.current_drawing_template().unwrap();
         let trend_key = format!("{}Trend", drawing_template_prefix(&trend));
-        app.drawing_templates
-            .templates
-            .save(&trend_key, trend)
-            .unwrap();
+        app.drawing_props.templates.poll(&ctx);
+        app.drawing_props.templates.save(&trend_key, trend).unwrap();
         app.settings_dialog.templates.poll(&ctx);
         app.show_templates(&ctx);
         let mut storage = AppStorage::default();
@@ -6782,6 +6772,7 @@ mod tests {
         let mut app = DemoApp::new(&cc);
         for _ in 0..2 {
             app.settings_dialog.templates.poll(&ctx);
+            app.drawing_props.templates.poll(&ctx);
             app.show_templates(&ctx);
         }
         assert!(
@@ -6789,6 +6780,15 @@ mod tests {
                 .templates
                 .entries()
                 .contains_key("Canvas")
+        );
+        assert!(
+            app.drawing_props.templates.entries().contains_key(&trend_key),
+            "{:?}",
+            app.drawing_props
+                .templates
+                .entries()
+                .keys()
+                .collect::<Vec<_>>()
         );
         app.chart
             .add_indicator(Box::new(egui_charts::studies::EMA::new(5)));
@@ -6912,9 +6912,9 @@ mod tests {
             ],
         );
         assert!(
-            app.drawing_templates.templates.entries().contains_key(&key),
+            app.drawing_props.templates.entries().contains_key(&key),
             "{:?}",
-            app.drawing_templates
+            app.drawing_props
                 .templates
                 .entries()
                 .keys()

@@ -77,24 +77,23 @@ impl DemoApp {
     }
 
     pub(super) fn show_templates(&mut self, ctx: &egui::Context) {
+        // The drawing settings dialog may never have opened, so its shared store polls here too.
+        self.drawing_props.templates.poll(ctx);
         if let Some(studies) =
             self.study_templates
                 .show_for_chart(ctx, "Study templates", &self.chart)
         {
             self.load_study_template(&studies);
         }
-        if let Some(drawing) = self.drawing_templates.show(ctx, "Drawing templates") {
-            self.load_drawing_template(drawing);
-        }
         // The quick panel's "Save Drawing Template As..." opens the same form as the settings
-        // dialogs, saving into the drawing templates' shared store.
+        // dialogs, saving into the drawing settings dialog's shared store.
         if let Some(pending) = self.drawing_template_save_pending.clone() {
             let prefix = drawing_template_prefix(&pending);
             let theme = self.theme.clone();
             let saved = self.drawing_template_save.show_save_form(
                 ctx,
                 &theme,
-                &mut self.drawing_templates.templates,
+                &mut self.drawing_props.templates,
                 |key, _| key.starts_with(&prefix),
                 || Ok(pending.clone()),
             );
@@ -120,7 +119,7 @@ impl DemoApp {
             .map(|info| (info.id.clone(), info.name.clone()))
             .collect();
         self.drawing_toolbar.state.templates = self
-            .drawing_templates
+            .drawing_props
             .templates
             .entries()
             .iter()
